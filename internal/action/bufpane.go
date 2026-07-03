@@ -878,6 +878,7 @@ var BufKeyActions = map[string]BufKeyAction{
 	"NextTab":                   (*BufPane).NextTab,
 	"FirstTab":                  (*BufPane).FirstTab,
 	"LastTab":                   (*BufPane).LastTab,
+	"ReopenLastClosed":          (*BufPane).ReopenLastClosed,
 	"NextSplit":                 (*BufPane).NextSplit,
 	"PreviousSplit":             (*BufPane).PreviousSplit,
 	"FirstSplit":                (*BufPane).FirstSplit,

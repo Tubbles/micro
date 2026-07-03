@@ -1924,6 +1924,7 @@ func (h *BufPane) ClearInfo() bool {
 // ForceQuit closes the tab or view even if there are unsaved changes
 // (no prompt)
 func (h *BufPane) ForceQuit() bool {
+	recordClosedBuffer(h, Tabs.List)
 	h.Buf.Close()
 	if len(h.tab.Panes) > 1 {
 		h.Unsplit()
