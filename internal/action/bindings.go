@@ -16,12 +16,26 @@ import (
 	"github.com/micro-editor/micro/v2/internal/config"
 	"github.com/micro-editor/micro/v2/internal/screen"
 	"github.com/micro-editor/micro/v2/internal/util"
+	"github.com/micro-editor/micro/v2/internal/workspace"
 )
 
-var Binder = map[string]func(e Event, action string){
-	"command":  InfoMapEvent,
-	"buffer":   BufMapEvent,
-	"terminal": TermMapEvent,
+// Binder is populated in init(), rather than in its own var
+// initializer, to keep Go's package-initialization dependency
+// analysis from walking into InfoMapEvent/BufMapEvent/TermMapEvent's
+// bodies. A var initializer that names those functions directly would
+// make Binder initialization-depend on the whole bound-action call
+// graph, which now reaches back into InitBindings (workspace-switch
+// support re-runs it), which reads Binder: an initialization cycle.
+// Ordinary function bodies, including init(), are not subject to that
+// dependency analysis.
+var Binder map[string]func(e Event, action string)
+
+func init() {
+	Binder = map[string]func(e Event, action string){
+		"command":  InfoMapEvent,
+		"buffer":   BufMapEvent,
+		"terminal": TermMapEvent,
+	}
 }
 
 func writeFile(name string, txt []byte) error {
@@ -34,15 +48,14 @@ func createBindingsIfNotExist(fname string) {
 	}
 }
 
-// loadBindingsFile reads and parses one bindings JSON file in the
-// config dir. A missing file yields nil; read and parse errors
-// surface via TermMessage, and a parse error still returns whatever
-// json5 decoded before failing (matching the historical bindings.json
-// behaviour of binding what it can).
-func loadBindingsFile(name string) map[string]any {
+// loadBindingsFile reads and parses one bindings JSON file at
+// filename. A missing file yields nil; read and parse errors surface
+// via TermMessage (labelled with name), and a parse error still
+// returns whatever json5 decoded before failing (matching the
+// historical bindings.json behaviour of binding what it can).
+func loadBindingsFile(filename, name string) map[string]any {
 	var parsed map[string]any
 
-	filename := filepath.Join(config.ConfigDir, name)
 	if _, e := os.Stat(filename); e != nil {
 		return nil
 	}
@@ -90,16 +103,20 @@ func applyBindings(parsed map[string]any, name string) {
 }
 
 // InitBindings initializes the bindings map: defaults first, then
-// bindings.json, then bindings.local.json, so the local per-machine
-// layer wins over both. bindings.local.json is user-edited only and
-// is never created or written by micro (mirroring
-// settings.local.json): the bind/unbind commands persist to
-// bindings.json, so a binding saved there stays shadowed by a
-// conflicting local override on the next start or reload.
+// bindings.json, then bindings.local.json, then (when a dir-backed
+// workspace is active) that workspace's own bindings.local.json
+// (${dir}/.ide/micro/bindings.local.json, D-50), so each layer wins
+// over the ones before it and the workspace has the final say.
+// bindings.local.json, at either the user or the workspace level, is
+// user-edited only and is never created or written by micro
+// (mirroring settings.local.json): the bind/unbind commands persist
+// to bindings.json, so a binding saved there stays shadowed by a
+// conflicting local override on the next start, reload, or workspace
+// switch.
 func InitBindings() {
 	createBindingsIfNotExist(filepath.Join(config.ConfigDir, "bindings.json"))
-	parsed := loadBindingsFile("bindings.json")
-	parsedLocal := loadBindingsFile("bindings.local.json")
+	parsed := loadBindingsFile(filepath.Join(config.ConfigDir, "bindings.json"), "bindings.json")
+	parsedLocal := loadBindingsFile(filepath.Join(config.ConfigDir, "bindings.local.json"), "bindings.local.json")
 
 	for p, bind := range Binder {
 		defaults := DefaultBindings(p)
@@ -111,6 +128,11 @@ func InitBindings() {
 
 	applyBindings(parsed, "bindings.json")
 	applyBindings(parsedLocal, "bindings.local.json")
+
+	if currentWorkspaceDir != "" {
+		parsedWorkspaceLocal := loadBindingsFile(workspace.BindingsLocalPath(currentWorkspaceDir), "workspace bindings.local.json")
+		applyBindings(parsedWorkspaceLocal, "workspace bindings.local.json")
+	}
 }
 
 func BindKey(k, v string, bind func(e Event, a string)) {
