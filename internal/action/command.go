@@ -150,11 +150,12 @@ func (h *BufPane) TextFilterCmd(args []string) {
 		return
 	}
 
+	selectWord := h.Buf.Settings["textfilterselectword"].(bool)
 	cursors := h.Buf.GetCursors()
 	for i, c := range cursors {
 		sel := c.GetSelection()
 		fromSelection := len(sel) > 0
-		if !fromSelection {
+		if !fromSelection && selectWord {
 			c.SelectWord()
 			sel = c.GetSelection()
 		}
