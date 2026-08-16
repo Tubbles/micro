@@ -41,6 +41,9 @@ InfoBuf.AutoSave = nil
 ---@type fun(self: InfoBuf, c: Completer): boolean
 InfoBuf.Autocomplete = nil
 
+---@type fun(self: InfoBuf, c: Completer, checkCB: fun(a0: Cursor): boolean): boolean
+InfoBuf.AutocompleteCB = nil
+
 ---@type fun(self: InfoBuf): string?
 InfoBuf.Backup = nil
 
@@ -70,6 +73,9 @@ InfoBuf.Close = nil
 
 ---@type fun(self: InfoBuf, forward: boolean)
 InfoBuf.CycleAutocomplete = nil
+
+---@type fun(self: InfoBuf, forward: boolean, checkCB: fun(a0: Cursor): boolean)
+InfoBuf.CycleAutocompleteCB = nil
 
 ---@type fun(self: InfoBuf)
 InfoBuf.DeselectCursors = nil
@@ -143,6 +149,15 @@ InfoBuf.GetWord = nil
 ---@type fun(self: InfoBuf, ...: any)
 InfoBuf.GutterMessage = nil
 
+---@type fun(self: InfoBuf, pos: Loc): boolean
+InfoBuf.HLSelectionAt = nil
+
+---@type fun(self: InfoBuf, b: Buffer, pos: Loc): boolean
+InfoBuf.HLSelectionMatch = nil
+
+---@type fun(self: InfoBuf): boolean
+InfoBuf.HasName = nil
+
 ---@type fun(self: InfoBuf, tabsize: integer): string
 InfoBuf.IndentString = nil
 
@@ -170,7 +185,7 @@ InfoBuf.Lock = nil
 ---@type fun(self: InfoBuf, start: integer, end_: integer)
 InfoBuf.MarkModified = nil
 
----@type fun(self: InfoBuf, lineN: integer): any
+---@type fun(self: InfoBuf, y: integer): any
 InfoBuf.Match = nil
 
 ---@type fun(self: InfoBuf)
@@ -178,6 +193,9 @@ InfoBuf.MergeCursors = nil
 
 ---@type fun(self: InfoBuf, ...: any)
 InfoBuf.Message = nil
+
+---@type fun(self: InfoBuf, loc: Loc): Message[]
+InfoBuf.MessagesUnderLoc = nil
 
 ---@type fun(self: InfoBuf): boolean
 InfoBuf.Modified = nil
@@ -328,6 +346,9 @@ InfoBuf.UpdateCursors = nil
 
 ---@type fun(self: InfoBuf)
 InfoBuf.UpdateDiff = nil
+
+---@type fun(self: InfoBuf)
+InfoBuf.UpdateHLSelection = nil
 
 ---@type fun(self: InfoBuf): string?
 InfoBuf.UpdateModTime = nil
