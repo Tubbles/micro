@@ -16,12 +16,26 @@ import (
 	"github.com/micro-editor/micro/v2/internal/config"
 	"github.com/micro-editor/micro/v2/internal/screen"
 	"github.com/micro-editor/micro/v2/internal/util"
+	"github.com/micro-editor/micro/v2/internal/workspace"
 )
 
-var Binder = map[string]func(e Event, action string){
-	"command":  InfoMapEvent,
-	"buffer":   BufMapEvent,
-	"terminal": TermMapEvent,
+// Binder is populated in init(), rather than in its own var
+// initializer, to keep Go's package-initialization dependency
+// analysis from walking into InfoMapEvent/BufMapEvent/TermMapEvent's
+// bodies. A var initializer that names those functions directly would
+// make Binder initialization-depend on the whole bound-action call
+// graph, which now reaches back into InitBindings (workspace-switch
+// support re-runs it), which reads Binder: an initialization cycle.
+// Ordinary function bodies, including init(), are not subject to that
+// dependency analysis.
+var Binder map[string]func(e Event, action string)
+
+func init() {
+	Binder = map[string]func(e Event, action string){
+		"command":  InfoMapEvent,
+		"buffer":   BufMapEvent,
+		"terminal": TermMapEvent,
+	}
 }
 
 func writeFile(name string, txt []byte) error {
@@ -34,34 +48,36 @@ func createBindingsIfNotExist(fname string) {
 	}
 }
 
-// InitBindings intializes the bindings map by reading from bindings.json
-func InitBindings() {
+// loadBindingsFile reads and parses one bindings JSON file at
+// filename. A missing file yields nil; read and parse errors surface
+// via TermMessage (labelled with name), and a parse error still
+// returns whatever json5 decoded before failing (matching the
+// historical bindings.json behaviour of binding what it can).
+func loadBindingsFile(filename, name string) map[string]any {
 	var parsed map[string]any
 
-	filename := filepath.Join(config.ConfigDir, "bindings.json")
-	createBindingsIfNotExist(filename)
-
-	if _, e := os.Stat(filename); e == nil {
-		input, err := os.ReadFile(filename)
-		if err != nil {
-			screen.TermMessage("Error reading bindings.json file: " + err.Error())
-			return
-		}
-
-		err = json5.Unmarshal(input, &parsed)
-		if err != nil {
-			screen.TermMessage("Error reading bindings.json:", err.Error())
-		}
+	if _, e := os.Stat(filename); e != nil {
+		return nil
 	}
 
-	for p, bind := range Binder {
-		defaults := DefaultBindings(p)
-
-		for k, v := range defaults {
-			BindKey(k, v, bind)
-		}
+	input, err := os.ReadFile(filename)
+	if err != nil {
+		screen.TermMessage("Error reading " + name + " file: " + err.Error())
+		return nil
 	}
 
+	err = json5.Unmarshal(input, &parsed)
+	if err != nil {
+		screen.TermMessage("Error reading "+name+":", err.Error())
+	}
+	return parsed
+}
+
+// applyBindings binds every entry of one parsed bindings map. A
+// top-level string entry targets the buffer pane; a map entry
+// targets the pane type named by its key. name is the source file
+// name, used in error messages only.
+func applyBindings(parsed map[string]any, name string) {
 	for k, v := range parsed {
 		switch val := v.(type) {
 		case string:
@@ -75,14 +91,47 @@ func InitBindings() {
 			for e, a := range val {
 				s, ok := a.(string)
 				if !ok {
-					screen.TermMessage("Error reading bindings.json: non-string and non-map entry", k)
+					screen.TermMessage("Error reading "+name+": non-string and non-map entry", k)
 				} else {
 					BindKey(e, s, bind)
 				}
 			}
 		default:
-			screen.TermMessage("Error reading bindings.json: non-string and non-map entry", k)
+			screen.TermMessage("Error reading "+name+": non-string and non-map entry", k)
 		}
+	}
+}
+
+// InitBindings initializes the bindings map: defaults first, then
+// bindings.json, then bindings.local.json, then (when a dir-backed
+// workspace is active) that workspace's own bindings.local.json
+// (${dir}/.ide/micro/bindings.local.json, D-50), so each layer wins
+// over the ones before it and the workspace has the final say.
+// bindings.local.json, at either the user or the workspace level, is
+// user-edited only and is never created or written by micro
+// (mirroring settings.local.json): the bind/unbind commands persist
+// to bindings.json, so a binding saved there stays shadowed by a
+// conflicting local override on the next start, reload, or workspace
+// switch.
+func InitBindings() {
+	createBindingsIfNotExist(filepath.Join(config.ConfigDir, "bindings.json"))
+	parsed := loadBindingsFile(filepath.Join(config.ConfigDir, "bindings.json"), "bindings.json")
+	parsedLocal := loadBindingsFile(filepath.Join(config.ConfigDir, "bindings.local.json"), "bindings.local.json")
+
+	for p, bind := range Binder {
+		defaults := DefaultBindings(p)
+
+		for k, v := range defaults {
+			BindKey(k, v, bind)
+		}
+	}
+
+	applyBindings(parsed, "bindings.json")
+	applyBindings(parsedLocal, "bindings.local.json")
+
+	if currentWorkspaceDir != "" {
+		parsedWorkspaceLocal := loadBindingsFile(workspace.BindingsLocalPath(currentWorkspaceDir), "workspace bindings.local.json")
+		applyBindings(parsedWorkspaceLocal, "workspace bindings.local.json")
 	}
 }
 
