@@ -60,6 +60,7 @@ func luaImportMicro() *lua.LTable {
 			timerChan <- f
 		})
 	}))
+	ulua.L.SetField(pkg, "OpenPicker", ulua.L.NewFunction(action.LuaOpenPicker))
 
 	return pkg
 }
