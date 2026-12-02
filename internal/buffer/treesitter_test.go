@@ -1,10 +1,14 @@
 package buffer
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/micro-editor/micro/v2/internal/config"
+	"github.com/micro-editor/micro/v2/internal/tshighlight"
 )
 
 // TestBufferMatchTreesitterVsRegex checks that SharedBuffer.Match
@@ -83,6 +87,210 @@ func TestBufferMatchNoGrammarFallsBackToRegex(t *testing.T) {
 	want := b.LineArray.Match(0)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Match(0) = %v with treesitter=true and no grammar, want the regex engine's own %v", got, want)
+	}
+}
+
+// newRegexHighlightedBuffer opens text as path with the regex engine's
+// first highlight run here rather than in UpdateRules' goroutine, so a
+// test can read regex groups without racing it. The buffer is closed
+// when the test ends.
+func newRegexHighlightedBuffer(t *testing.T, text, path string) *Buffer {
+	t.Helper()
+	previous := config.GlobalSettings["syntax"]
+	config.GlobalSettings["syntax"] = false
+	b := NewBufferFromString(text, path, BTDefault)
+	config.GlobalSettings["syntax"] = previous
+	t.Cleanup(b.Close)
+	b.Settings["syntax"] = true
+	b.Highlighter.HighlightStates(b)
+	b.Highlighter.HighlightMatches(b, 0, b.End().Y)
+	return b
+}
+
+// checkRegexGroups checks that every line of b gets, through Match, the
+// regex groups a freshly opened buffer holding the same text gets.
+func checkRegexGroups(t *testing.T, b *Buffer) {
+	t.Helper()
+	reference := newRegexHighlightedBuffer(t, string(b.Bytes()), "reference_"+b.Path)
+	// Closed now, not only when the test ends: a second buffer opened at
+	// the same path would share this one's text.
+	defer reference.Close()
+	for y := 0; y < b.LinesNum(); y++ {
+		if got, want := b.Match(y), reference.LineArray.Match(y); !reflect.DeepEqual(got, want) {
+			t.Errorf("Match(%d) for %q = %v, want the regex groups %v", y, b.Line(y), got, want)
+		}
+	}
+}
+
+// recordingMessager stands in for the info bar.
+type recordingMessager struct {
+	messages []string
+}
+
+func (m *recordingMessager) Message(msg ...any) {
+	m.messages = append(m.messages, fmt.Sprint(msg...))
+}
+
+func recordMessages(t *testing.T) *recordingMessager {
+	previous := prompt
+	t.Cleanup(func() { prompt = previous })
+	recorder := &recordingMessager{}
+	prompt = recorder
+	return recorder
+}
+
+// failReparse makes every tree-sitter reparse report err from now on,
+// and returns the number of reparses attempted.
+func failReparse(t *testing.T, err error) *int {
+	previous := reparseTreesitter
+	t.Cleanup(func() { reparseTreesitter = previous })
+	calls := 0
+	reparseTreesitter = func(*tshighlight.Buffer, []byte) error {
+		calls++
+		return err
+	}
+	return &calls
+}
+
+// The errors tshighlight's Reparse reports for a panic and a timeout.
+// tshighlight's own tests cause both for real; a test here cannot reach
+// gotreesitter without an exported seam, so it injects the report.
+var (
+	injectedPanic   = errors.New("tree-sitter panicked: injected")
+	injectedTimeout = errors.New("tree-sitter took longer than 200 ms to parse")
+)
+
+// TestMatchFallsBackToRegexWhenTreesitterFails checks that a failed
+// reparse, whether a panic or a timeout, leaves Match returning the
+// regex groups of the current text, including edits made while
+// tree-sitter served the buffer and edits made after the failure, and
+// that the user is told once, with the file name and the cause.
+func TestMatchFallsBackToRegexWhenTreesitterFails(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		err   error
+		cause string
+	}{
+		{"panic", injectedPanic, "panicked"},
+		{"timeout", injectedTimeout, "took longer"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := "fallback_" + test.name + ".go"
+			b := newRegexHighlightedBuffer(t, "package main\n\nvar x = 1\n", path)
+			recorder := recordMessages(t)
+			b.Settings["treesitter"] = true
+			if group := b.Match(2)[0].String(); group != "statement" {
+				t.Fatalf(`"var" group = %q, want tree-sitter's "statement"`, group)
+			}
+
+			b.Insert(Loc{0, 3}, "var y = 2\n")
+			failReparse(t, test.err)
+			checkRegexGroups(t, b)
+
+			b.Insert(Loc{0, 4}, "/* note\n")
+			checkRegexGroups(t, b)
+
+			if len(recorder.messages) != 1 {
+				t.Fatalf("messages = %q, want exactly one", recorder.messages)
+			}
+			message := recorder.messages[0]
+			if !strings.Contains(message, path) || !strings.Contains(message, test.cause) {
+				t.Errorf("message = %q, want it to name %q and say %q", message, path, test.cause)
+			}
+		})
+	}
+}
+
+// TestTreesitterEmptyDocumentIsNotAFailure checks that an empty
+// document, which tree-sitter highlights as nothing, keeps tree-sitter
+// serving the buffer, unlike a timeout, which also highlights nothing.
+func TestTreesitterEmptyDocumentIsNotAFailure(t *testing.T) {
+	b := newRegexHighlightedBuffer(t, "", "empty_document.go")
+	recorder := recordMessages(t)
+	b.Settings["treesitter"] = true
+	b.Match(0)
+	if !b.treesitterServes() || b.tsFailed || len(recorder.messages) != 0 {
+		t.Errorf("after Match on an empty document: tree-sitter serves = %v, failed = %v, messages = %q; want true, false, none",
+			b.treesitterServes(), b.tsFailed, recorder.messages)
+	}
+}
+
+// TestEditsWhileTreesitterServesSkipRegex checks that an edit while
+// tree-sitter serves the buffer leaves the regex engine's line state
+// alone: the line the edit created has no regex match yet.
+func TestEditsWhileTreesitterServesSkipRegex(t *testing.T) {
+	b := newRegexHighlightedBuffer(t, "package main\n\nvar x = 1\n", "skip_regex.go")
+	b.Settings["treesitter"] = true
+	b.Match(0)
+
+	b.Insert(Loc{0, 3}, "var y = 2\n")
+	if !b.regexStale {
+		t.Error("regexStale = false after an edit while tree-sitter serves the buffer, want true")
+	}
+	if match := b.LineArray.Match(3); match != nil {
+		t.Errorf("regex match of the inserted line = %v, want nil (the regex engine ran)", match)
+	}
+}
+
+// TestRegexGroupsAfterTreesitterSwitchedOff checks that edits made while
+// tree-sitter served the buffer show up in the regex groups once the
+// "treesitter" option is switched off. The block comment changes the
+// regex state of every line after it, not only the edited ones.
+func TestRegexGroupsAfterTreesitterSwitchedOff(t *testing.T) {
+	b := newRegexHighlightedBuffer(t, "package main\n\nvar x = 1\n\nfunc f() {}\n", "switched_off.go")
+	if err := b.SetOptionNative("treesitter", true); err != nil {
+		t.Fatal(err)
+	}
+	b.Match(0)
+
+	b.Insert(Loc{0, 2}, "/* note\n")
+	b.Insert(Loc{0, 0}, "// header\n")
+	if err := b.SetOptionNative("treesitter", false); err != nil {
+		t.Fatal(err)
+	}
+	checkRegexGroups(t, b)
+}
+
+// TestTreesitterFailureRetriedOnlyAfterChange checks that Match does not
+// retry a failed reparse, and that it does retry once the filetype
+// changes or the "treesitter" option is set again, still telling the
+// user only once.
+func TestTreesitterFailureRetriedOnlyAfterChange(t *testing.T) {
+	b := newRegexHighlightedBuffer(t, "package main\n", "retry.go")
+	recorder := recordMessages(t)
+	reparses := failReparse(t, injectedPanic)
+	if err := b.SetOptionNative("treesitter", true); err != nil {
+		t.Fatal(err)
+	}
+
+	b.Match(0)
+	b.Match(0)
+	if *reparses != 1 {
+		t.Fatalf("reparses after two Match calls = %d, want 1", *reparses)
+	}
+
+	if err := b.SetOptionNative("filetype", "c"); err != nil {
+		t.Fatal(err)
+	}
+	b.Match(0)
+	b.Match(0)
+	if *reparses != 2 {
+		t.Fatalf("reparses after a filetype change = %d, want 2", *reparses)
+	}
+
+	if err := b.SetOptionNative("treesitter", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetOptionNative("treesitter", true); err != nil {
+		t.Fatal(err)
+	}
+	b.Match(0)
+	b.Match(0)
+	if *reparses != 3 {
+		t.Fatalf("reparses after setting the option again = %d, want 3", *reparses)
+	}
+	if len(recorder.messages) != 1 {
+		t.Errorf("messages = %q, want exactly one", recorder.messages)
 	}
 }
 

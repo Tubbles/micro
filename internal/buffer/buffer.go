@@ -120,8 +120,9 @@ type SharedBuffer struct {
 
 	// tsHighlighter holds the tree-sitter parse/highlight state, used
 	// instead of Highlighter/SyntaxDef when the "treesitter" setting is
-	// on and tshighlight has a grammar for tsFiletype. It is created (or
-	// recreated, if the filetype changed) lazily by Match, not here:
+	// on, tshighlight has a grammar for tsFiletype and no reparse of it
+	// failed. It is created (or recreated, if the filetype changed)
+	// lazily by Match, not here:
 	// unlike the regex engine, tree-sitter has no separate eager
 	// initial-highlight call to hook, so Match creating it on first read
 	// covers both the initial parse and later filetype changes with one
@@ -130,6 +131,16 @@ type SharedBuffer struct {
 	tsHighlighter *tshighlight.Buffer
 	tsFiletype    string
 	tsDirty       bool
+
+	// tsFailed marks that a reparse of tsFiletype failed. treesitterBuffer
+	// then dropped tsHighlighter, and Match uses the regex engine without
+	// retrying until the filetype changes or the "treesitter" option is
+	// set again. tsFailureReported limits the notice to one per buffer.
+	// regexStale marks that MarkModified skipped the regex engine while
+	// tree-sitter served the buffer; see rehighlightStaleRegex.
+	tsFailed          bool
+	tsFailureReported bool
+	regexStale        bool
 
 	ModifiedThisFrame bool
 
@@ -196,13 +207,19 @@ func (b *SharedBuffer) calcHash(out *[md5.Size]byte) {
 
 // MarkModified marks the buffer as modified for this frame
 // and performs rehighlighting if syntax highlighting is enabled
+// and tree-sitter does not serve the buffer
 func (b *SharedBuffer) MarkModified(start, end int) {
 	b.ModifiedThisFrame = true
 
 	start = util.Clamp(start, 0, len(b.lines)-1)
 	end = util.Clamp(end, 0, len(b.lines)-1)
 
-	if b.Settings["syntax"].(bool) && b.SyntaxDef != nil {
+	if b.treesitterServes() {
+		// Match reads tree-sitter's groups, so the regex engine's work
+		// would be thrown away. It is redone for the whole buffer when
+		// the buffer returns to the regex engine.
+		b.regexStale = true
+	} else if b.Settings["syntax"].(bool) && b.SyntaxDef != nil {
 		l := -1
 		for i := start; i <= end; i++ {
 			l = util.Max(b.Highlighter.ReHighlightStates(b, i), l)
@@ -220,10 +237,11 @@ func (b *SharedBuffer) MarkModified(start, end int) {
 
 // Match returns the syntax highlighting groups for line y. When the
 // "treesitter" setting is on and tshighlight has a grammar for the
-// buffer's filetype, this returns tree-sitter-derived groups; otherwise
-// it falls through to LineArray's regex-engine-filled LineMatch,
-// unchanged from before tree-sitter existed. Both engines fill the same
-// highlight.LineMatch shape (rune-column breakpoints to a
+// buffer's filetype, this returns tree-sitter-derived groups; otherwise,
+// or once tree-sitter failed on this buffer, it falls through to
+// LineArray's regex-engine-filled LineMatch, rehighlighting the whole
+// buffer first if edits skipped the regex engine. Both engines fill the
+// same highlight.LineMatch shape (rune-column breakpoints to a
 // highlight.Group), so colorschemes need no changes either way: see
 // config.GetColor's longest-dot-prefix fallback.
 func (b *SharedBuffer) Match(y int) highlight.LineMatch {
@@ -232,14 +250,41 @@ func (b *SharedBuffer) Match(y int) highlight.LineMatch {
 			return tsb.LineMatch(y)
 		}
 	}
+	b.rehighlightStaleRegex()
 	return b.LineArray.Match(y)
 }
+
+// treesitterServes reports whether Match takes its groups from
+// tree-sitter, as far as can be told before the next reparse.
+func (b *SharedBuffer) treesitterServes() bool {
+	return b.Settings["treesitter"].(bool) && b.tsHighlighter != nil
+}
+
+// rehighlightStaleRegex rebuilds the regex engine's state for the whole
+// buffer, the way UpdateRules does when a file is opened, if MarkModified
+// skipped it for edits made while tree-sitter served the buffer.
+func (b *SharedBuffer) rehighlightStaleRegex() {
+	if !b.regexStale {
+		return
+	}
+	b.regexStale = false
+	if b.Settings["syntax"].(bool) && b.SyntaxDef != nil {
+		b.Highlighter.HighlightStates(b)
+		b.Highlighter.HighlightMatches(b, 0, b.End().Y)
+	}
+}
+
+// reparseTreesitter is tshighlight.Buffer.Reparse, a variable only so
+// tests can make it fail.
+var reparseTreesitter = (*tshighlight.Buffer).Reparse
 
 // treesitterBuffer returns this buffer's tshighlight.Buffer, lazily
 // creating it (or recreating it, if the filetype changed since the last
 // call) and reparsing it if the buffer has changed since the last
-// reparse. Returns nil if no grammar exists for the current filetype,
-// which callers treat as "fall back to the regex engine".
+// reparse. Returns nil if no grammar exists for the current filetype or
+// a reparse for it failed, which callers treat as "fall back to the
+// regex engine". A failed reparse drops the tshighlight.Buffer and is
+// remembered in tsFailed, so later calls do not retry it.
 //
 // Reparsing here instead of eagerly in MarkModified means an edit to a
 // buffer that is not currently being drawn (a background tab, or many
@@ -249,20 +294,43 @@ func (b *SharedBuffer) Match(y int) highlight.LineMatch {
 // edit.
 func (b *SharedBuffer) treesitterBuffer() *tshighlight.Buffer {
 	filetype, _ := b.Settings["filetype"].(string)
+	if b.tsFailed && b.tsFiletype == filetype {
+		return nil
+	}
 	if b.tsHighlighter == nil || b.tsFiletype != filetype {
 		tsb, ok := tshighlight.NewBuffer(filetype)
 		b.tsHighlighter = tsb
 		b.tsFiletype = filetype
 		b.tsDirty = ok
+		b.tsFailed = false
 	}
 	if b.tsHighlighter == nil {
 		return nil
 	}
 	if b.tsDirty {
-		b.tsHighlighter.Reparse(b.Bytes())
+		if err := reparseTreesitter(b.tsHighlighter, b.Bytes()); err != nil {
+			b.treesitterFailed(err)
+			return nil
+		}
 		b.tsDirty = false
 	}
 	return b.tsHighlighter
+}
+
+// treesitterFailed drops the tshighlight.Buffer whose reparse failed,
+// since its state is unknown, and tells the user once per buffer.
+func (b *SharedBuffer) treesitterFailed(err error) {
+	b.tsHighlighter = nil
+	b.tsFailed = true
+	if b.tsFailureReported || prompt == nil {
+		return
+	}
+	b.tsFailureReported = true
+	name := b.Path
+	if name == "" {
+		name = "No name"
+	}
+	prompt.Message(fmt.Sprintf("%s: %v, using regex highlighting instead", name, err))
 }
 
 // DisableReload disables future reloads of this sharedbuffer
@@ -1071,6 +1139,9 @@ func (b *Buffer) UpdateRules() {
 	if b.SyntaxDef != nil {
 		b.Highlighter = highlight.NewHighlighter(b.SyntaxDef)
 		if b.Settings["syntax"].(bool) {
+			// This highlights the whole buffer, so Match must not do it
+			// again, on the same Highlighter, while this runs.
+			b.regexStale = false
 			go func() {
 				b.Highlighter.HighlightStates(b)
 				b.Highlighter.HighlightMatches(b, 0, b.End().Y)

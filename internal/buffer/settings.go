@@ -98,6 +98,9 @@ func (b *Buffer) DoSetOptionNative(option string, nativeValue any) {
 		} else {
 			b.UpdateRules()
 		}
+	} else if option == "treesitter" {
+		// Forget a tree-sitter failure, so the next Match tries again.
+		b.tsFailed = false
 	} else if option == "encoding" {
 		enc, err := htmlindex.Get(b.Settings["encoding"].(string))
 		if err != nil {

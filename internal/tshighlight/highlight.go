@@ -10,6 +10,8 @@
 package tshighlight
 
 import (
+	"errors"
+	"fmt"
 	"regexp"
 	"sort"
 	"unicode/utf8"
@@ -17,6 +19,25 @@ import (
 	"github.com/micro-editor/micro/v2/pkg/highlight"
 	gotreesitter "github.com/odvcencio/gotreesitter"
 )
+
+// parseTimeoutMicros bounds one parse of a buffer, in microseconds. A
+// parse that runs longer stops, and Reparse reports errTimeout.
+const parseTimeoutMicros = 200_000
+
+// parseTimeout is the limit NewBuffer gives each Highlighter. It is
+// parseTimeoutMicros, a variable only so tests can lower it.
+var parseTimeout uint64 = parseTimeoutMicros
+
+var (
+	errPanic   = errors.New("tree-sitter panicked")
+	errTimeout = fmt.Errorf("tree-sitter took longer than %d ms to parse", parseTimeoutMicros/1000)
+)
+
+// highlightDocument parses and highlights the whole of source. It is a
+// variable only so tests can make it panic.
+var highlightDocument = func(highlighter *gotreesitter.Highlighter, source []byte) ([]gotreesitter.HighlightRange, *gotreesitter.Tree) {
+	return highlighter.HighlightIncremental(source, nil)
+}
 
 // spellCapturePattern matches @spell / @nospell capture tokens in a
 // highlight query. These are nvim-treesitter's spellcheck metadata
@@ -73,7 +94,7 @@ func NewBuffer(filetype string) (*Buffer, bool) {
 		return nil, false
 	}
 
-	var opts []gotreesitter.HighlighterOption
+	opts := []gotreesitter.HighlighterOption{gotreesitter.WithHighlighterTimeoutMicros(parseTimeout)}
 	if entry.TokenSourceFactory != nil {
 		// Some grammars (c and cpp among micro's filetypes, at the
 		// gotreesitter version pinned in go.mod) register a
@@ -107,7 +128,7 @@ func NewBuffer(filetype string) (*Buffer, bool) {
 // numbers, and feeding HighlightIncremental a stale, un-Edited old tree
 // against genuinely different source risks the parser reusing subtrees
 // it shouldn't, i.e. silently wrong highlights, not just a missed
-// optimization. So v1 always calls the plain, safe Highlight(source).
+// optimization. So v1 always parses from scratch, with no old tree.
 //
 // What D-48 actually asks to restrict, whole-buffer QUERY EXECUTION
 // including injections turning into nvim-treesitter's documented
@@ -118,14 +139,49 @@ func NewBuffer(filetype string) (*Buffer, bool) {
 // not from MarkModified directly, so a buffer that changes off-screen
 // (a background tab, a bulk replace-all before the next render) reparses
 // at most once, right before its next redraw, not once per edit.
-func (b *Buffer) Reparse(source []byte) {
+//
+// Reparse returns an error instead of a result when the parse runs past
+// parseTimeoutMicros (errTimeout) or stops early for another reason, or
+// when gotreesitter panics (errPanic, recovered here). A Buffer whose
+// Reparse failed must not be used again: the failure leaves its
+// Highlighter in an unknown state.
+func (b *Buffer) Reparse(source []byte) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = fmt.Errorf("%w: %v", errPanic, value)
+		}
+	}()
+	ranges, tree := highlightDocument(b.highlighter, source)
+	defer tree.Release()
+	if err := parseStopError(tree); err != nil {
+		return err
+	}
 	b.source = source
-	b.ranges = b.highlighter.Highlight(source)
+	b.ranges = ranges
 	b.lineStarts = computeLineStarts(source)
 	if b.lineCache == nil {
 		b.lineCache = make(map[int]highlight.LineMatch)
 	} else {
 		clear(b.lineCache)
+	}
+	return nil
+}
+
+// parseStopError reports a parse that stopped before the end of the
+// document. An accepted prefix is the exception: gotreesitter accepted a
+// tree for the start of the document and the highlighter colors it, and
+// YAML documents in the middle of an edit can end that way.
+func parseStopError(tree *gotreesitter.Tree) error {
+	if !tree.ParseStoppedEarly() {
+		return nil
+	}
+	switch reason := tree.ParseStopReason(); reason {
+	case gotreesitter.ParseStopAcceptedPrefix:
+		return nil
+	case gotreesitter.ParseStopTimeout:
+		return errTimeout
+	default:
+		return fmt.Errorf("tree-sitter stopped parsing early: %s", reason)
 	}
 }
 
