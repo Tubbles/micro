@@ -152,6 +152,27 @@ The packages and their contents are listed below (in Go type signatures):
        after time `t` elapses. See https://pkg.go.dev/time#Duration for the
        usage of `time.Duration`.
 
+    - `OpenPicker(options table)`: open a list of rows in an overlay centered
+       on the editor. The user moves with the arrow keys or the mouse wheel,
+       picks a row with Enter or a double click, and dismisses the picker
+       with Esc or a click outside it. `options` is a Lua table with these
+       fields, of which only `items` is required:
+        * `items`: an array of rows. A row is a string, or a table
+          `{label = "...", aux = "..."}` whose `aux` text is drawn right
+          aligned.
+        * `title`: a string centered in the top border.
+        * `hint`: a string on the bottom border, replacing the default key
+          help.
+        * `query`: a boolean, true by default. When true, typed text fuzzy
+          filters the rows.
+        * `onSelect`: a function called with the 1 based index into `items`
+          of the picked row. The picker is closed before it runs, so it may
+          open another picker.
+        * `onClose`: a function called when the picker is dismissed without
+          a selection, including when another picker or widget opens and
+          replaces it.
+       A malformed `options` table raises a Lua error that names the field.
+
     Relevant links:
     [Time](https://pkg.go.dev/time#Duration)
     [BufPane](https://pkg.go.dev/github.com/micro-editor/micro/v2/internal/action#BufPane)
