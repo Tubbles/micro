@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/micro-editor/micro/v2/pkg/highlight"
 	gotreesitter "github.com/odvcencio/gotreesitter"
+	"github.com/odvcencio/gotreesitter/grammars"
 )
 
 // parseTimeoutMicros bounds one parse of a buffer, in microseconds. A
@@ -112,7 +114,8 @@ type Buffer struct {
 
 // NewBuffer creates a tree-sitter highlighting Buffer for the given
 // micro filetype, or returns (nil, false) if no grammar is registered
-// for it (the caller should fall back to the regex highlighter).
+// for it or its grammar panics in warmUp (the caller should fall back
+// to the regex highlighter).
 func NewBuffer(filetype string) (*Buffer, bool) {
 	entry := languageEntry(filetype)
 	if entry == nil {
@@ -120,6 +123,9 @@ func NewBuffer(filetype string) (*Buffer, bool) {
 	}
 	lang := entry.Language()
 	if lang == nil {
+		return nil, false
+	}
+	if !warmUp(filetype, entry, lang) {
 		return nil, false
 	}
 
@@ -141,7 +147,53 @@ func NewBuffer(filetype string) (*Buffer, bool) {
 	if err != nil {
 		return nil, false
 	}
-	return &Buffer{highlighter: highlighter}, true
+	return &Buffer{highlighter: highlighter, lineCache: make(map[int]highlight.LineMatch)}, true
+}
+
+// warmedUp holds the filetypes warmUp has prepared in this process.
+var (
+	warmedUpLock sync.Mutex
+	warmedUp     = map[string]bool{}
+)
+
+// warmUp parses a one byte document of filetype, once per process, with
+// a parser that has no timeout. gotreesitter builds a language's parse
+// tables on its first parse and keeps them on the Language, and it
+// counts that work against the timeout, so without this a slow machine
+// could time out on the first file of a language with large tables and
+// fall back to the regex engine. warmUp reports false if gotreesitter
+// panicked.
+func warmUp(filetype string, entry *grammars.LangEntry, lang *gotreesitter.Language) (ok bool) {
+	warmedUpLock.Lock()
+	defer warmedUpLock.Unlock()
+	if warmedUp[filetype] {
+		return true
+	}
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	warmUpParse(entry, lang)
+	warmedUp[filetype] = true
+	return true
+}
+
+// warmUpParse parses a one byte document the way the Highlighter parses
+// a document, with the token source of entry if it has one, and
+// releases the tree. HighlightIncremental does not parse an empty
+// document. It is a variable only so tests can count its calls and make
+// it panic.
+var warmUpParse = func(entry *grammars.LangEntry, lang *gotreesitter.Language) {
+	source := []byte("a")
+	parser := gotreesitter.NewParser(lang)
+	var tree *gotreesitter.Tree
+	if entry.TokenSourceFactory != nil {
+		tree, _ = parser.ParseWithTokenSource(source, entry.TokenSourceFactory(source, lang))
+	} else {
+		tree, _ = parser.Parse(source)
+	}
+	tree.Release()
 }
 
 // HasTree reports whether the next Reparse can reuse the tree of the
@@ -233,11 +285,7 @@ func (b *Buffer) Reparse(source []byte) (err error) {
 	b.source = source
 	b.ranges = ranges
 	b.lineStarts = computeLineStarts(source)
-	if b.lineCache == nil {
-		b.lineCache = make(map[int]highlight.LineMatch)
-	} else {
-		clear(b.lineCache)
-	}
+	clear(b.lineCache)
 	return nil
 }
 

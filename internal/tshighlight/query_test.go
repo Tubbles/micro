@@ -22,7 +22,9 @@ func checkGroups(t *testing.T, filetype, source string, cases []groupCase) {
 	if !ok {
 		t.Fatalf("NewBuffer(%q) = false, want a grammar", filetype)
 	}
-	buffer.Reparse([]byte(source))
+	if err := buffer.Reparse([]byte(source)); err != nil {
+		t.Fatal(err)
+	}
 	lines := strings.Split(source, "\n")
 	for _, test := range cases {
 		column := strings.Index(lines[test.line], test.token)

@@ -26,6 +26,7 @@ import (
 // "constant.string.url"), so config.GetColor's longest-dot-prefix
 // fallback still colors it even in colorschemes that don't know the new
 // name, while leaving a hook for colorschemes that want to.
+// TestCaptureTargetsColored checks this against the default colorscheme.
 //
 // Captures not listed here still highlight: captureGroup falls back to
 // registering the raw capture name verbatim as a new group, so a future
@@ -96,7 +97,7 @@ var captureGroups = map[string]string{
 	"type.builtin": "type.builtin",
 
 	// operators / punctuation
-	"operator":              "operator",
+	"operator":              "symbol.operator",
 	"punctuation.bracket":   "symbol.brackets",
 	"punctuation.delimiter": "symbol",
 	"punctuation.special":   "symbol",
@@ -108,18 +109,19 @@ var captureGroups = map[string]string{
 	"embedded":  "default",
 	"none":      "default",
 
-	// markup (markdown, html)
-	"text.title":           "markup.heading",
-	"markup.heading":       "markup.heading",
-	"markup.heading.1":     "markup.heading",
-	"markup.heading.2":     "markup.heading",
-	"markup.heading.3":     "markup.heading",
-	"markup.heading.4":     "markup.heading",
-	"markup.heading.5":     "markup.heading",
-	"markup.heading.6":     "markup.heading",
-	"markup.strong":        "markup.bold",
-	"markup.italic":        "markup.italic",
-	"markup.strikethrough": "markup.strikethrough",
+	// markup (markdown, html), on the groups runtime/syntax/markdown.yaml
+	// gives headlines and emphasis
+	"text.title":           "special.heading",
+	"markup.heading":       "special.heading",
+	"markup.heading.1":     "special.heading",
+	"markup.heading.2":     "special.heading",
+	"markup.heading.3":     "special.heading",
+	"markup.heading.4":     "special.heading",
+	"markup.heading.5":     "special.heading",
+	"markup.heading.6":     "special.heading",
+	"markup.strong":        "type.bold",
+	"markup.italic":        "type.italic",
+	"markup.strikethrough": "type.strikethrough",
 	"markup.underline":     "underlined",
 	"markup.raw":           "constant.string",
 	"markup.link.label":    "identifier",

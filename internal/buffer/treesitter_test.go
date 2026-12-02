@@ -56,8 +56,8 @@ func TestBufferMatchTreesitterVsRegex(t *testing.T) {
 	if reset, ok := tsMatch[8]; !ok || reset.String() != "" {
 		t.Errorf(`Match(2)[8] = (%v, %v), want (default, true) for café's end (rune column 8, not byte column 9); got %v`, reset, ok, tsMatch)
 	}
-	if operator, ok := tsMatch[9]; !ok || operator.String() != "operator" {
-		t.Errorf(`Match(2)[9] = (%v, %v), want ("operator", true) for '=' (rune column 9, not byte column 10); got %v`, operator, ok, tsMatch)
+	if operator, ok := tsMatch[9]; !ok || operator.String() != "symbol.operator" {
+		t.Errorf(`Match(2)[9] = (%v, %v), want ("symbol.operator", true) for '=' (rune column 9, not byte column 10); got %v`, operator, ok, tsMatch)
 	}
 
 	b.Settings["treesitter"] = false
@@ -291,6 +291,37 @@ func TestTreesitterFailureRetriedOnlyAfterChange(t *testing.T) {
 	}
 	if len(recorder.messages) != 1 {
 		t.Errorf("messages = %q, want exactly one", recorder.messages)
+	}
+}
+
+// TestTreesitterServesAfterFiletypeChange checks that a failure is
+// forgotten once the filetype changes: when the reparse for the new
+// filetype succeeds, tree-sitter keeps serving the buffer, and the next
+// Match neither reparses nor falls back to the regex engine.
+func TestTreesitterServesAfterFiletypeChange(t *testing.T) {
+	b := newRegexHighlightedBuffer(t, "package main\n\nvar x = 1\n", "refiletype.c")
+	recordMessages(t)
+	previous := reparseTreesitter
+	t.Cleanup(func() { reparseTreesitter = previous })
+	reparses := 0
+	reparseTreesitter = func(buffer *tshighlight.Buffer, source []byte) error {
+		reparses++
+		if reparses == 1 {
+			return injectedPanic
+		}
+		return previous(buffer, source)
+	}
+	if err := b.SetOptionNative("treesitter", true); err != nil {
+		t.Fatal(err)
+	}
+	b.Match(2)
+
+	if err := b.SetOptionNative("filetype", "go"); err != nil {
+		t.Fatal(err)
+	}
+	b.Match(2)
+	if group := b.Match(2)[0].String(); reparses != 2 || group != "statement" {
+		t.Errorf(`after the filetype change: reparses = %d, "var" group = %q; want 2 and tree-sitter's "statement"`, reparses, group)
 	}
 }
 

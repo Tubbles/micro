@@ -11,6 +11,11 @@ import (
 // generic "(identifier) @variable" and "@property" patterns, as for an
 // engine where the earlier pattern wins. Repeating the function patterns
 // at the end lets a function, method or builtin name keep its group.
+//
+// Code injected into another language, such as Go in a Markdown code
+// fence, is highlighted with the query gotreesitter's injection resolver
+// gives, not with highlightQuery, so it gets no suffix: Go function names
+// in a fence still show as variables.
 var querySuffixes = map[string]string{
 	"go":     goFunctionPatterns,
 	"python": pythonMethodCallPattern,

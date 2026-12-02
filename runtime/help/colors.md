@@ -251,10 +251,12 @@ the same colorscheme groups and the same longest-dot-prefix matching. Most
 tree-sitter captures reuse an existing group from the lists above. A few have
 no close existing equivalent and get a new subgroup instead, so a colorscheme
 that wants to color them differently can, while colorschemes that don't know
-about them still fall back correctly: `identifier.builtin`,
-`identifier.method`, `identifier.special`, `constant.string.special`,
-`type.builtin`, `markup.heading`, `markup.bold`, `markup.italic`, and
-`markup.strikethrough`.
+about them use the longest dot prefix they do define, as with any group:
+`identifier.builtin`, `identifier.method`, `identifier.special`,
+`constant.string.special`, `type.builtin`, `special.heading`, `type.bold`,
+`type.italic`, and `type.strikethrough`. In Markdown, tree-sitter colors
+headings and fenced code, but not emphasis, strikethrough or inline code
+inside a paragraph.
 
 In the future, plugins may also be able to use color groups for styling.
 
