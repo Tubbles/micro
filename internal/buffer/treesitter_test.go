@@ -307,9 +307,10 @@ func genGoSource(nFuncs int) string {
 }
 
 // benchmarkEditAndMatch simulates the cost pattern a real edit session
-// puts on the highlight engine: an edit signal (MarkModified) followed
-// by re-drawing a viewport's worth of lines (Match), repeated b.N times,
-// on a ~2000-line Go buffer.
+// puts on the highlight engine: an edit through the buffer (inserting
+// one character into a function name on line 10, or removing it again)
+// followed by re-drawing a viewport's worth of lines (Match), repeated
+// b.N times, on a ~2000-line Go buffer.
 func benchmarkEditAndMatch(b *testing.B, treesitter bool) {
 	src := genGoSource(500)
 	buf := NewBufferFromString(src, "bench.go", BTDefault)
@@ -317,7 +318,11 @@ func benchmarkEditAndMatch(b *testing.B, treesitter bool) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		buf.MarkModified(10, 10)
+		if i%2 == 0 {
+			buf.Insert(Loc{6, 10}, "y")
+		} else {
+			buf.Remove(Loc{6, 10}, Loc{7, 10})
+		}
 		for y := 10; y < 40; y++ {
 			buf.Match(y)
 		}

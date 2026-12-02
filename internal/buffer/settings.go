@@ -91,6 +91,9 @@ func (b *Buffer) DoSetOptionNative(option string, nativeValue any) {
 		case "dos":
 			b.Endings = FFDos
 		}
+		// The line separators in b.Bytes() changed, which no edit
+		// describes to tree-sitter.
+		b.passTreesitterChange(nil)
 		b.setModified()
 	} else if option == "syntax" {
 		if !nativeValue.(bool) {

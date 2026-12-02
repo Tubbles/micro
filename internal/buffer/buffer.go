@@ -127,7 +127,10 @@ type SharedBuffer struct {
 	// initial-highlight call to hook, so Match creating it on first read
 	// covers both the initial parse and later filetype changes with one
 	// code path. tsDirty marks that the buffer changed since the last
-	// tree-sitter reparse; see Match and MarkModified.
+	// tree-sitter reparse; see Match and MarkModified. insert and remove
+	// pass tsHighlighter the edits they make, so that it can reparse
+	// incrementally, and any other change drops its tree (see
+	// markModified).
 	tsHighlighter *tshighlight.Buffer
 	tsFiletype    string
 	tsDirty       bool
@@ -150,17 +153,19 @@ type SharedBuffer struct {
 
 func (b *SharedBuffer) insert(pos Loc, value []byte) {
 	b.HasSuggestions = false
+	edit := b.treesitterInsertEdit(pos, value)
 	b.LineArray.insert(pos, value)
 	b.setModified()
 
 	inslines := bytes.Count(value, []byte{'\n'})
-	b.MarkModified(pos.Y, pos.Y+inslines)
+	b.markModified(pos.Y, pos.Y+inslines, edit)
 }
 
 func (b *SharedBuffer) remove(start, end Loc) []byte {
 	b.HasSuggestions = false
+	edit := b.treesitterRemoveEdit(start, end)
 	defer b.setModified()
-	defer b.MarkModified(start.Y, end.Y)
+	defer b.markModified(start.Y, end.Y, edit)
 	return b.LineArray.remove(start, end)
 }
 
@@ -207,8 +212,17 @@ func (b *SharedBuffer) calcHash(out *[md5.Size]byte) {
 
 // MarkModified marks the buffer as modified for this frame
 // and performs rehighlighting if syntax highlighting is enabled
-// and tree-sitter does not serve the buffer
+// and tree-sitter does not serve the buffer. Tree-sitter parses
+// the buffer from scratch next time, since nothing tells it
+// which bytes the caller changed
 func (b *SharedBuffer) MarkModified(start, end int) {
+	b.markModified(start, end, nil)
+}
+
+// markModified is MarkModified for a change that edit describes to
+// tree-sitter. insert and remove compute edit, every other change
+// passes nil.
+func (b *SharedBuffer) markModified(start, end int, edit *tshighlight.Edit) {
 	b.ModifiedThisFrame = true
 
 	start = util.Clamp(start, 0, len(b.lines)-1)
@@ -229,6 +243,7 @@ func (b *SharedBuffer) MarkModified(start, end int) {
 	// Tree-sitter reparsing is deferred to Match, not done here: see
 	// Match's doc comment for why.
 	b.tsDirty = true
+	b.passTreesitterChange(edit)
 
 	for i := start; i <= end; i++ {
 		b.LineArray.invalidateSearchMatches(i)
@@ -274,6 +289,113 @@ func (b *SharedBuffer) rehighlightStaleRegex() {
 	}
 }
 
+// treesitterTakesEdits reports whether tree-sitter serves the buffer
+// and has a tree that an edit can update. Only then do insert and remove
+// work out the edit's byte offsets.
+func (b *SharedBuffer) treesitterTakesEdits() bool {
+	return b.treesitterServes() && b.tsHighlighter.HasTree()
+}
+
+// treesitterInsertEdit describes to tree-sitter the insert of value at
+// pos that LineArray.insert is about to make, or returns nil when
+// tree-sitter takes no edits.
+func (b *SharedBuffer) treesitterInsertEdit(pos Loc, value []byte) *tshighlight.Edit {
+	if !b.treesitterTakesEdits() {
+		return nil
+	}
+	start := b.treesitterPoint(pos)
+	startByte := b.treesitterByteOffset(start)
+	end, length := insertedTextEnd(start, value, b.lineSeparatorLength())
+	return &tshighlight.Edit{
+		StartByte: startByte, OldEndByte: startByte, NewEndByte: startByte + length,
+		StartPoint: start, OldEndPoint: start, NewEndPoint: end,
+	}
+}
+
+// treesitterRemoveEdit describes to tree-sitter the removal from start
+// to end that LineArray.remove is about to make, or returns nil when
+// tree-sitter takes no edits.
+func (b *SharedBuffer) treesitterRemoveEdit(start, end Loc) *tshighlight.Edit {
+	if !b.treesitterTakesEdits() {
+		return nil
+	}
+	startPoint := b.treesitterPoint(start)
+	endPoint := b.treesitterPoint(end)
+	startByte := b.treesitterByteOffset(startPoint)
+	return &tshighlight.Edit{
+		StartByte: startByte, OldEndByte: b.treesitterByteOffset(endPoint), NewEndByte: startByte,
+		StartPoint: startPoint, OldEndPoint: endPoint, NewEndPoint: startPoint,
+	}
+}
+
+// treesitterPoint returns loc as a point in b.Bytes(): its line, and the
+// byte offset of its column in that line, the way LineArray converts it.
+func (b *SharedBuffer) treesitterPoint(loc Loc) tshighlight.Point {
+	return tshighlight.Point{Row: loc.Y, Column: runeToByteIndex(loc.X, b.lines[loc.Y].data)}
+}
+
+// treesitterByteOffset returns the offset of point in b.Bytes().
+func (b *SharedBuffer) treesitterByteOffset(point tshighlight.Point) int {
+	separatorLength := b.lineSeparatorLength()
+	offset := point.Column
+	for _, line := range b.lines[:point.Row] {
+		offset += len(line.data) + separatorLength
+	}
+	return offset
+}
+
+// lineSeparatorLength returns the length of the line separator that
+// LineArray.Bytes writes: "\r\n" for dos line endings, "\n" otherwise.
+func (b *SharedBuffer) lineSeparatorLength() int {
+	if b.Endings == FFDos {
+		return 2
+	}
+	return 1
+}
+
+// insertedTextEnd returns the point where value ends once inserted at
+// start, and its length in b.Bytes(). Like LineArray.insert it breaks
+// the line at each "\n" and "\r\n", which b.Bytes() then writes as a
+// separator of separatorLength bytes, and keeps any other '\r' as a byte
+// of the line.
+func insertedTextEnd(start tshighlight.Point, value []byte, separatorLength int) (tshighlight.Point, int) {
+	end := start
+	length := 0
+	for index := 0; index < len(value); index++ {
+		if value[index] == '\n' || (value[index] == '\r' && index < len(value)-1 && value[index+1] == '\n') {
+			if value[index] == '\r' {
+				index++
+			}
+			end = tshighlight.Point{Row: end.Row + 1}
+			length += separatorLength
+			continue
+		}
+		end.Column++
+		length++
+	}
+	return end, length
+}
+
+// passTreesitterChange records edit with tree-sitter or, for a change
+// that no edit describes, makes its next reparse start from scratch.
+func (b *SharedBuffer) passTreesitterChange(edit *tshighlight.Edit) {
+	if b.tsHighlighter == nil {
+		return
+	}
+	if edit == nil {
+		b.tsHighlighter.DropTree()
+		return
+	}
+	recordTreesitterEdit(b.tsHighlighter, *edit)
+}
+
+// recordTreesitterEdit is tshighlight.Buffer.Edit, a variable only so
+// tests can check the edits insert and remove work out. Comparing the
+// highlighting with a fresh parse does not catch a wrong edit: where
+// tried, gotreesitter then mostly declined to reuse the old tree and
+// highlighted correctly anyway.
+var recordTreesitterEdit = (*tshighlight.Buffer).Edit
+
 // reparseTreesitter is tshighlight.Buffer.Reparse, a variable only so
 // tests can make it fail.
 var reparseTreesitter = (*tshighlight.Buffer).Reparse
@@ -298,6 +420,9 @@ func (b *SharedBuffer) treesitterBuffer() *tshighlight.Buffer {
 		return nil
 	}
 	if b.tsHighlighter == nil || b.tsFiletype != filetype {
+		if b.tsHighlighter != nil {
+			b.tsHighlighter.DropTree()
+		}
 		tsb, ok := tshighlight.NewBuffer(filetype)
 		b.tsHighlighter = tsb
 		b.tsFiletype = filetype

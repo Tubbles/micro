@@ -15,7 +15,7 @@ import (
 func TestReparseReportsPanic(t *testing.T) {
 	previous := highlightDocument
 	t.Cleanup(func() { highlightDocument = previous })
-	highlightDocument = func(*gotreesitter.Highlighter, []byte) ([]gotreesitter.HighlightRange, *gotreesitter.Tree) {
+	highlightDocument = func(*gotreesitter.Highlighter, []byte, *gotreesitter.Tree) ([]gotreesitter.HighlightRange, *gotreesitter.Tree) {
 		panic("injected")
 	}
 
@@ -27,6 +27,67 @@ func TestReparseReportsPanic(t *testing.T) {
 	if !errors.Is(err, errPanic) || !strings.Contains(err.Error(), "injected") {
 		t.Fatalf("Reparse error = %v, want errPanic carrying the panic value", err)
 	}
+}
+
+// TestFailedReparseKeepsNoTree checks that a Reparse that fails, by a
+// panic or by the timeout, leaves the Buffer with no tree to reuse.
+func TestFailedReparseKeepsNoTree(t *testing.T) {
+	failures := map[string]func(t *testing.T, buffer *Buffer){
+		"panic": func(t *testing.T, _ *Buffer) {
+			previous := highlightDocument
+			t.Cleanup(func() { highlightDocument = previous })
+			highlightDocument = func(*gotreesitter.Highlighter, []byte, *gotreesitter.Tree) ([]gotreesitter.HighlightRange, *gotreesitter.Tree) {
+				panic("injected")
+			}
+		},
+		"timeout": func(t *testing.T, buffer *Buffer) {
+			previous := parseTimeout
+			t.Cleanup(func() { parseTimeout = previous })
+			parseTimeout = 1
+			limited, _ := NewBuffer("go")
+			buffer.highlighter = limited.highlighter
+		},
+	}
+	for name, fail := range failures {
+		t.Run(name, func(t *testing.T) {
+			buffer, _ := NewBuffer("go")
+			if err := buffer.Reparse([]byte("package main\n")); err != nil || !buffer.HasTree() {
+				t.Fatalf("Reparse = %v, tree kept = %v; want nil, true", err, buffer.HasTree())
+			}
+			fail(t, buffer)
+			if err := buffer.Reparse(generatedGoSource(1000)); err == nil {
+				t.Fatal("Reparse = nil, want the injected failure")
+			}
+			if buffer.HasTree() {
+				t.Error("tree kept after a failed Reparse, want none")
+			}
+		})
+	}
+}
+
+// TestPendingEditsBounded checks that the Buffer keeps up to
+// maxPendingEdits edits for its next Reparse, and drops its tree at the
+// next one. The edits are never applied, so their values do not matter.
+func TestPendingEditsBounded(t *testing.T) {
+	buffer, _ := NewBuffer("go")
+	if err := buffer.Reparse([]byte("package main\n")); err != nil {
+		t.Fatal(err)
+	}
+	for count := 1; count <= maxPendingEdits+1; count++ {
+		buffer.Edit(Edit{})
+		if got, want := buffer.HasTree(), count <= maxPendingEdits; got != want {
+			t.Fatalf("tree kept after %d edits = %v, want %v", count, got, want)
+		}
+	}
+}
+
+func generatedGoSource(functions int) []byte {
+	var source strings.Builder
+	source.WriteString("package main\n\n")
+	for index := 0; index < functions; index++ {
+		fmt.Fprintf(&source, "func f%d(x int) int {\n\treturn x + %d\n}\n\n", index, index)
+	}
+	return []byte(source.String())
 }
 
 // TestReparseReportsTimeout checks that a parse stopped by the timeout

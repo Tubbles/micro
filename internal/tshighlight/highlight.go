@@ -33,10 +33,31 @@ var (
 	errTimeout = fmt.Errorf("tree-sitter took longer than %d ms to parse", parseTimeoutMicros/1000)
 )
 
-// highlightDocument parses and highlights the whole of source. It is a
-// variable only so tests can make it panic.
-var highlightDocument = func(highlighter *gotreesitter.Highlighter, source []byte) ([]gotreesitter.HighlightRange, *gotreesitter.Tree) {
-	return highlighter.HighlightIncremental(source, nil)
+// maxPendingEdits bounds the edits a Buffer keeps for its next Reparse.
+// Past it, the Buffer drops its tree, so a replace-all or a macro does
+// not pay for every edit, and the next Reparse parses from scratch.
+const maxPendingEdits = 64
+
+// highlightDocument parses and highlights the whole of source, reusing
+// oldTree if it is not nil. It is a variable only so tests can make it
+// panic.
+var highlightDocument = func(highlighter *gotreesitter.Highlighter, source []byte, oldTree *gotreesitter.Tree) ([]gotreesitter.HighlightRange, *gotreesitter.Tree) {
+	return highlighter.HighlightIncremental(source, oldTree)
+}
+
+// Point is a position in a document: Row counts the '\n' bytes before
+// it, and Column the bytes between the last of them and it.
+type Point struct {
+	Row, Column int
+}
+
+// Edit describes one change to a document, in the byte offsets and
+// points of the document as it was just before the change: the bytes
+// from StartByte to OldEndByte were replaced by bytes that end at
+// NewEndByte.
+type Edit struct {
+	StartByte, OldEndByte, NewEndByte    int
+	StartPoint, OldEndPoint, NewEndPoint Point
 }
 
 // spellCapturePattern matches @spell / @nospell capture tokens in a
@@ -60,14 +81,22 @@ func stripSpellCaptures(query string) string {
 
 // Buffer holds the tree-sitter parsing and highlighting state for one
 // micro buffer. It is created (via NewBuffer) once a grammar is known to
-// exist for the buffer's filetype, then reused across edits: call
-// Reparse after edits, and LineMatch to read a line's highlight groups.
+// exist for the buffer's filetype, then reused across edits: describe
+// each edit with Edit (or call DropTree for a change that cannot be
+// described), call Reparse after edits, and LineMatch to read a line's
+// highlight groups.
 //
 // Buffer is not safe for concurrent use; callers (internal/buffer) drive
 // it from the same goroutine that owns the underlying micro Buffer, the
 // same assumption pkg/highlight's regex engine already makes.
 type Buffer struct {
 	highlighter *gotreesitter.Highlighter
+
+	// tree is the tree of the last successful Reparse, or nil when the
+	// next Reparse must parse from scratch. pendingEdits are the edits
+	// made to its document since, in order.
+	tree         *gotreesitter.Tree
+	pendingEdits []gotreesitter.InputEdit
 
 	source     []byte
 	lineStarts []int // byte offset of the start of each line in source
@@ -115,30 +144,65 @@ func NewBuffer(filetype string) (*Buffer, bool) {
 	return &Buffer{highlighter: highlighter}, true
 }
 
+// HasTree reports whether the next Reparse can reuse the tree of the
+// last one, which is when Edit records edits. Callers can skip working
+// out an edit while it is false.
+func (b *Buffer) HasTree() bool {
+	return b.tree != nil
+}
+
+// Edit records an edit made to the document since the last Reparse, so
+// that the next Reparse can reuse the unchanged parts of its tree. Edits
+// must be recorded in the order they were made, each in the coordinates
+// of the document as it was just before it. Without a tree Edit does
+// nothing, and past maxPendingEdits it drops the tree instead.
+func (b *Buffer) Edit(edit Edit) {
+	if b.tree == nil {
+		return
+	}
+	if len(b.pendingEdits) == maxPendingEdits {
+		b.DropTree()
+		return
+	}
+	b.pendingEdits = append(b.pendingEdits, gotreesitter.InputEdit{
+		StartByte:   uint32(edit.StartByte),
+		OldEndByte:  uint32(edit.OldEndByte),
+		NewEndByte:  uint32(edit.NewEndByte),
+		StartPoint:  treePoint(edit.StartPoint),
+		OldEndPoint: treePoint(edit.OldEndPoint),
+		NewEndPoint: treePoint(edit.NewEndPoint),
+	})
+}
+
+func treePoint(point Point) gotreesitter.Point {
+	return gotreesitter.Point{Row: uint32(point.Row), Column: uint32(point.Column)}
+}
+
+// DropTree makes the next Reparse parse from scratch. Call it for any
+// change to the document that was not recorded with Edit.
+func (b *Buffer) DropTree() {
+	b.tree.Release()
+	b.tree = nil
+	b.pendingEdits = b.pendingEdits[:0]
+}
+
 // Reparse re-parses and re-highlights source (the buffer's full
 // content, e.g. LineArray.Bytes()) and caches the resulting captures for
 // LineMatch to read.
 //
-// This always reparses and re-queries the whole document, which is D-48's
-// explicitly sanctioned v1 fallback. Feeding gotreesitter's incremental
-// edit API (Tree.Edit + HighlightIncremental) would let it reuse
-// unaffected subtrees instead, but that needs a precise byte-level
-// InputEdit (old/new byte and point ranges); the buffer's edit hook,
-// SharedBuffer.MarkModified(startLine, endLine int), only has line
-// numbers, and feeding HighlightIncremental a stale, un-Edited old tree
-// against genuinely different source risks the parser reusing subtrees
-// it shouldn't, i.e. silently wrong highlights, not just a missed
-// optimization. So v1 always parses from scratch, with no old tree.
+// When the Buffer still has the tree of its last Reparse, Reparse applies
+// the pending edits to it and parses incrementally, so gotreesitter
+// reuses the subtrees the edits did not touch. Otherwise it parses from
+// scratch.
 //
-// What D-48 actually asks to restrict, whole-buffer QUERY EXECUTION
-// including injections turning into nvim-treesitter's documented
-// per-edit lag trap, is mitigated on the read side instead: LineMatch
+// The highlight query still runs over the whole new tree, the per-edit
+// cost D-48 asks to restrict. It is mitigated on the read side: LineMatch
 // only converts gotreesitter's byte-offset captures into a line's
-// rune-indexed highlight.LineMatch when that line is actually asked
-// for, and internal/buffer only calls Reparse lazily from Match(),
-// not from MarkModified directly, so a buffer that changes off-screen
-// (a background tab, a bulk replace-all before the next render) reparses
-// at most once, right before its next redraw, not once per edit.
+// rune-indexed highlight.LineMatch when that line is asked for,
+// and internal/buffer only calls Reparse lazily from Match(), not from
+// MarkModified directly, so a buffer that changes off-screen (a
+// background tab, a bulk replace-all before the next render) reparses at
+// most once, right before its next redraw, not once per edit.
 //
 // Reparse returns an error instead of a result when the parse runs past
 // parseTimeoutMicros (errTimeout) or stops early for another reason, or
@@ -151,11 +215,21 @@ func (b *Buffer) Reparse(source []byte) (err error) {
 			err = fmt.Errorf("%w: %v", errPanic, value)
 		}
 	}()
-	ranges, tree := highlightDocument(b.highlighter, source)
-	defer tree.Release()
+	oldTree := b.tree
+	b.tree = nil
+	// gotreesitter hands back oldTree itself, with one more handle, when
+	// source did not change, so releasing it once is right either way.
+	defer oldTree.Release()
+	for _, edit := range b.pendingEdits {
+		oldTree.Edit(edit)
+	}
+	b.pendingEdits = b.pendingEdits[:0]
+	ranges, tree := highlightDocument(b.highlighter, source, oldTree)
 	if err := parseStopError(tree); err != nil {
+		tree.Release()
 		return err
 	}
+	b.tree = tree
 	b.source = source
 	b.ranges = ranges
 	b.lineStarts = computeLineStarts(source)
