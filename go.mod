@@ -14,7 +14,7 @@ require (
 	github.com/micro-editor/json5 v1.0.1-micro
 	github.com/micro-editor/terminal v0.0.0-20250324214352-e587e959c6b5
 	github.com/mitchellh/go-homedir v1.1.0
-	github.com/odvcencio/gotreesitter v0.20.9
+	github.com/odvcencio/gotreesitter v0.59.0
 	github.com/sahilm/fuzzy v0.1.1
 	github.com/sergi/go-diff v1.1.0
 	github.com/stretchr/testify v1.7.0

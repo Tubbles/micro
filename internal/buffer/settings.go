@@ -103,6 +103,9 @@ func (b *Buffer) DoSetOptionNative(option string, nativeValue any) {
 		case "dos":
 			b.Endings = FFDos
 		}
+		// The line separators in b.Bytes() changed, which no edit
+		// describes to tree-sitter.
+		b.passTreesitterChange(nil)
 		b.setModified()
 	} else if option == "syntax" {
 		if !nativeValue.(bool) {
@@ -110,6 +113,9 @@ func (b *Buffer) DoSetOptionNative(option string, nativeValue any) {
 		} else {
 			b.UpdateRules()
 		}
+	} else if option == "treesitter" {
+		// Forget a tree-sitter failure, so the next Match tries again.
+		b.tsFailed = false
 	} else if option == "encoding" {
 		enc, err := htmlindex.Get(b.Settings["encoding"].(string))
 		if err != nil {

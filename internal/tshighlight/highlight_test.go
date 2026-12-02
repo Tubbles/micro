@@ -48,7 +48,9 @@ func TestGoHighlightRuneColumns(t *testing.T) {
 	if !ok {
 		t.Fatal(`NewBuffer("go") = false, want a grammar for "go"`)
 	}
-	buf.Reparse([]byte(src))
+	if err := buf.Reparse([]byte(src)); err != nil {
+		t.Fatal(err)
+	}
 
 	line := buf.LineMatch(2)
 
@@ -77,7 +79,9 @@ func TestOdinHighlightBasicCaptures(t *testing.T) {
 	if !ok {
 		t.Fatal(`NewBuffer("odin") = false, want a grammar for "odin"`)
 	}
-	buf.Reparse([]byte(src))
+	if err := buf.Reparse([]byte(src)); err != nil {
+		t.Fatal(err)
+	}
 
 	packageLine := buf.LineMatch(0)
 	group, ok := packageLine[0]
@@ -119,7 +123,9 @@ func TestMarkdownGoFenceInjectionRuneColumns(t *testing.T) {
 	if !ok {
 		t.Fatal(`NewBuffer("markdown") = false, want a grammar for "markdown"`)
 	}
-	buf.Reparse([]byte(src))
+	if err := buf.Reparse([]byte(src)); err != nil {
+		t.Fatal(err)
+	}
 
 	funcLine := buf.LineMatch(3)
 	group, ok := funcLine[0]

@@ -673,7 +673,10 @@ Here are the available options:
 
    Filetypes without a bundled grammar keep using the regex engine regardless
    of this setting, and the regex engine remains the default and fallback in
-   all cases.
+   all cases. A buffer also falls back to the regex engine when the
+   tree-sitter parser fails or takes longer than 200 ms, and says so once in
+   the infobar. It tries tree-sitter again when its filetype changes or this
+   option is turned off and on again.
 
     default value: `false`
 

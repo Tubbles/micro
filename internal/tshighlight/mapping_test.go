@@ -3,8 +3,44 @@ package tshighlight
 import (
 	"testing"
 
+	"github.com/micro-editor/micro/v2/internal/config"
 	"github.com/micro-editor/micro/v2/pkg/highlight"
 )
+
+// plainTargets are the captureGroups targets the default colorscheme
+// may leave plain, each with the reason.
+var plainTargets = map[string]string{
+	"default":          "the captures that ask for no color (@none, @embedded)",
+	"symbol":           "the regex syntax files give punctuation the same group, and the default colorscheme defines no symbol group",
+	"symbol.brackets":  "the regex syntax files give brackets the same group, and the default colorscheme leaves brackets plain on purpose",
+	"symbol.attribute": "the regex syntax files color attributes with no common group (identifier in html.yaml, special in rust.yaml), so none was picked",
+}
+
+// TestCaptureTargetsColored checks the rule of captureGroups' doc
+// comment against the default colorscheme: every target that
+// plainTargets does not list gets a color, through its own name or the
+// longest dot prefix the colorscheme defines.
+func TestCaptureTargetsColored(t *testing.T) {
+	config.InitRuntimeFiles(false)
+	previousColorscheme, previousDefStyle := config.Colorscheme, config.DefStyle
+	t.Cleanup(func() { config.Colorscheme, config.DefStyle = previousColorscheme, previousDefStyle })
+	var parsed []string
+	colorscheme, _, err := config.LoadColorscheme("default", &parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Colorscheme = colorscheme
+
+	plain := config.GetColor("default")
+	for capture, target := range captureGroups {
+		if _, ok := plainTargets[target]; ok {
+			continue
+		}
+		if config.GetColor(target) == plain {
+			t.Errorf("capture %q maps to %q, which the default colorscheme leaves plain", capture, target)
+		}
+	}
+}
 
 // TestCaptureGroupKnownMapping checks a few entries from captureGroups
 // resolve to the documented target group name.
