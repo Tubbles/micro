@@ -87,7 +87,7 @@ func NewBuffer(filetype string) (*Buffer, bool) {
 		}))
 	}
 
-	highlighter, err := gotreesitter.NewHighlighter(lang, stripSpellCaptures(entry.HighlightQuery), opts...)
+	highlighter, err := gotreesitter.NewHighlighter(lang, highlightQuery(filetype, entry), opts...)
 	if err != nil {
 		return nil, false
 	}
