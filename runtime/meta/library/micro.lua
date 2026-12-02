@@ -9,6 +9,7 @@
 ---@field CurTab fun(): Tab
 ---@field InfoBar fun(): InfoPane
 ---@field Log fun(...: any)
+---@field OpenPicker any
 ---@field SetStatusInfoFn fun(fn: string)
 ---@field Tabs fun(): TabList
 ---@field TermError fun(filename: string, lineNum: integer, err: string)
