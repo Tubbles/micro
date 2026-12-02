@@ -167,6 +167,23 @@ func TestStringToStyleMaskFullSpec(t *testing.T) {
 	assert.True(t, m.Reverse)
 }
 
+func TestStringToStyleMaskBlinkDimStrikeThrough(t *testing.T) {
+	_, m := StringToStyleMask("blink #abcdef,#123456")
+	assert.True(t, m.Blink)
+	assert.False(t, m.Dim)
+	assert.False(t, m.StrikeThrough)
+
+	_, m = StringToStyleMask("dim #abcdef,#123456")
+	assert.False(t, m.Blink)
+	assert.True(t, m.Dim)
+	assert.False(t, m.StrikeThrough)
+
+	_, m = StringToStyleMask("strikethrough #abcdef,#123456")
+	assert.False(t, m.Blink)
+	assert.False(t, m.Dim)
+	assert.True(t, m.StrikeThrough)
+}
+
 // withDefStyle installs a known DefStyle for the duration of t and
 // restores it on cleanup, so merge tests that exercise the default
 // branch are not contaminated by other tests' colorscheme parsing.
@@ -260,6 +277,35 @@ func TestMergeOverlayAttrsAreAdditive(t *testing.T) {
 	assert.NotEqual(t, 0, attr&tcell.AttrBold)
 	assert.True(t, got.HasUnderline())
 	assert.NotEqual(t, 0, attr&tcell.AttrItalic)
+}
+
+func TestMergeOverlayBlinkDimStrikeThroughAreAdditive(t *testing.T) {
+	withDefStyle(t,
+		tcell.NewRGBColor(200, 200, 200),
+		tcell.NewRGBColor(20, 20, 20))
+	base := tcell.StyleDefault.
+		Foreground(tcell.NewRGBColor(10, 20, 30)).
+		Background(tcell.NewRGBColor(40, 50, 60)).
+		Italic(true)
+	overlay := tcell.StyleDefault
+
+	got := MergeOverlay(base, overlay, StyleMask{FgPreserve: true, BgPreserve: true, Blink: true})
+	assert.True(t, got.HasBlink())
+	assert.False(t, got.HasDim())
+	assert.False(t, got.HasStrikeThrough())
+	assert.True(t, got.HasItalic())
+
+	got = MergeOverlay(base, overlay, StyleMask{FgPreserve: true, BgPreserve: true, Dim: true})
+	assert.False(t, got.HasBlink())
+	assert.True(t, got.HasDim())
+	assert.False(t, got.HasStrikeThrough())
+	assert.True(t, got.HasItalic())
+
+	got = MergeOverlay(base, overlay, StyleMask{FgPreserve: true, BgPreserve: true, StrikeThrough: true})
+	assert.False(t, got.HasBlink())
+	assert.False(t, got.HasDim())
+	assert.True(t, got.HasStrikeThrough())
+	assert.True(t, got.HasItalic())
 }
 
 func TestMergeOverlayFullReplacement(t *testing.T) {

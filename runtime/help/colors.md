@@ -160,10 +160,11 @@ overlays another style. Today those are `selection` and `hlselection`.
 For ordinary syntax groups there is no underlying style to preserve,
 so an asterisk falls back to the colorscheme default in practice.
 
-Attributes (`bold`, `italic`, `underline`, `reverse`) are additive
-only: a directive can turn them on but there is no syntax to clear
-them from an underlying style. `color-link hlselection "bold"` adds
-bold to whatever was already there.
+Attributes (`bold`, `blink`, `dim`, `italic`, `reverse`,
+`strikethrough`, `underline`) are additive only: a directive can turn
+them on but there is no syntax to clear them from an underlying style.
+`color-link hlselection "bold"` adds bold to whatever was already
+there.
 
 ---
 

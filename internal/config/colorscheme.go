@@ -20,14 +20,17 @@ var Colorscheme map[string]tcell.Style
 // the mask so they can layer the directive over an existing cell style
 // without overwriting the dimensions the user did not specify.
 type StyleMask struct {
-	Fg         bool
-	Bg         bool
-	FgPreserve bool
-	BgPreserve bool
-	Bold       bool
-	Italic     bool
-	Underline  bool
-	Reverse    bool
+	Fg            bool
+	Bg            bool
+	FgPreserve    bool
+	BgPreserve    bool
+	Bold          bool
+	Italic        bool
+	Underline     bool
+	Reverse       bool
+	Blink         bool
+	Dim           bool
+	StrikeThrough bool
 }
 
 // ColorschemeMasks is the per-group set-mask companion to Colorscheme.
@@ -44,8 +47,8 @@ var ColorschemeMasks map[string]StyleMask
 //     in the directive).
 //
 // Attributes are additive only; the parser has no syntax to clear
-// bold/italic/underline/reverse, so the overlay can only turn them on,
-// never off.
+// bold/italic/underline/reverse/blink/dim/strikethrough, so the overlay
+// can only turn them on, never off.
 func MergeOverlay(base, overlay tcell.Style, mask StyleMask) tcell.Style {
 	s := base
 	switch {
@@ -75,6 +78,15 @@ func MergeOverlay(base, overlay tcell.Style, mask StyleMask) tcell.Style {
 	}
 	if mask.Reverse {
 		s = s.Reverse(true)
+	}
+	if mask.Blink {
+		s = s.Blink(true)
+	}
+	if mask.Dim {
+		s = s.Dim(true)
+	}
+	if mask.StrikeThrough {
+		s = s.StrikeThrough(true)
 	}
 	return s
 }
@@ -299,9 +311,11 @@ func StringToStyleMask(str string) (tcell.Style, StyleMask) {
 	}
 	if strings.Contains(str, "blink") {
 		style = style.Blink(true)
+		mask.Blink = true
 	}
 	if strings.Contains(str, "dim") {
 		style = style.Dim(true)
+		mask.Dim = true
 	}
 	if strings.Contains(str, "italic") {
 		style = style.Italic(true)
@@ -313,6 +327,7 @@ func StringToStyleMask(str string) (tcell.Style, StyleMask) {
 	}
 	if strings.Contains(str, "strikethrough") {
 		style = style.StrikeThrough(true)
+		mask.StrikeThrough = true
 	}
 	if strings.Contains(str, "underline") {
 		style = style.Underline(true)
