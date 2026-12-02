@@ -21,12 +21,14 @@ import (
 // spellCapturePattern matches @spell / @nospell capture tokens in a
 // highlight query. These are nvim-treesitter's spellcheck metadata
 // channel, not highlight groups: a node captured "@comment @spell"
-// yields two identical-span ranges, and gotreesitter's overlap
-// resolution keeps only one of them (the @spell one in practice), so
-// the node would render under an unknown "spell" group, i.e. unstyled,
-// instead of as a comment. stripSpellCaptures removes the tokens before
-// query compilation. The initial 14-language set's queries contain no
-// @spell at all (verified against the gotreesitter version pinned in
+// yields two identical-span captures. gotreesitter v0.20.9 returned
+// both and its overlap resolution kept the @spell one, so the node
+// rendered under an unknown "spell" group, i.e. unstyled, instead of as
+// a comment. Since v0.57.0 the Highlighter drops @spell and @nospell
+// captures itself, so stripSpellCaptures, which removes the tokens
+// before query compilation, is redundant with the version pinned in
+// go.mod, but harmless. The initial 14-language set's queries contain
+// no @spell at all (verified against the gotreesitter version pinned in
 // go.mod), so this only affects languages whose queries use it (odin is
 // the first bundled one).
 var spellCapturePattern = regexp.MustCompile(`@(no)?spell\b`)
@@ -73,10 +75,10 @@ func NewBuffer(filetype string) (*Buffer, bool) {
 
 	var opts []gotreesitter.HighlighterOption
 	if entry.TokenSourceFactory != nil {
-		// Some grammars (go, c, cpp, json, lua, ...) parse more
-		// accurately with a language-specific lexer bridge instead of
-		// the generic DFA lexer (e.g. Go's bridge uses go/scanner).
-		// grammars.ParseFile follows the same nil-check to decide
+		// Some grammars (c and cpp among micro's filetypes, at the
+		// gotreesitter version pinned in go.mod) register a
+		// language-specific lexer bridge instead of the generic DFA
+		// lexer. grammars.ParseFile follows the same nil-check to decide
 		// between Parser.Parse and Parser.ParseWithTokenSource; the
 		// Highlighter equivalent is this option.
 		factory := entry.TokenSourceFactory

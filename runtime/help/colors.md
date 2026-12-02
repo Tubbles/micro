@@ -253,7 +253,8 @@ no close existing equivalent and get a new subgroup instead, so a colorscheme
 that wants to color them differently can, while colorschemes that don't know
 about them still fall back correctly: `identifier.builtin`,
 `identifier.method`, `identifier.special`, `constant.string.special`,
-`type.builtin`, `markup.heading`, and `markup.bold`.
+`type.builtin`, `markup.heading`, `markup.bold`, `markup.italic`, and
+`markup.strikethrough`.
 
 In the future, plugins may also be able to use color groups for styling.
 

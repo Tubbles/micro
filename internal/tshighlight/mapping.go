@@ -14,8 +14,9 @@ import (
 // markdown_inline), not guessed: for each of those names,
 // grammars.DetectLanguageByName(name).HighlightQuery was scanned for its
 // unique "@capture" tokens against the odvcencio/gotreesitter version
-// pinned in go.mod. Languages added later (odin) contribute their
-// queries' captures under the same rule.
+// pinned in go.mod. That query is the composed one: cpp's includes c's
+// and typescript's includes javascript's. Languages added later (odin)
+// contribute their queries' captures under the same rule.
 //
 // Where a capture matches an existing regex-engine group 1:1 (e.g.
 // "comment"), the table reuses that name so colorschemes need no
@@ -47,6 +48,7 @@ var captureGroups = map[string]string{
 	"escape":             "constant.specialChar",
 	"string.special":     "constant.string.special",
 	"string.special.key": "constant.string.special",
+	"string.special.url": "constant.string.url",
 	"text.uri":           "constant.string.url",
 	"text.literal":       "constant.string",
 
@@ -106,9 +108,21 @@ var captureGroups = map[string]string{
 	"embedded":  "default",
 	"none":      "default",
 
-	// markdown-specific
-	"text.title":    "markup.heading",
-	"markup.strong": "markup.bold",
+	// markup (markdown, html)
+	"text.title":           "markup.heading",
+	"markup.heading":       "markup.heading",
+	"markup.heading.1":     "markup.heading",
+	"markup.heading.2":     "markup.heading",
+	"markup.heading.3":     "markup.heading",
+	"markup.heading.4":     "markup.heading",
+	"markup.heading.5":     "markup.heading",
+	"markup.heading.6":     "markup.heading",
+	"markup.strong":        "markup.bold",
+	"markup.italic":        "markup.italic",
+	"markup.strikethrough": "markup.strikethrough",
+	"markup.underline":     "underlined",
+	"markup.raw":           "constant.string",
+	"markup.link.label":    "identifier",
 }
 
 // captureGroup resolves a gotreesitter capture name to a micro
