@@ -90,6 +90,75 @@ func TestBufferMatchNoGrammarFallsBackToRegex(t *testing.T) {
 	}
 }
 
+// notesSyntax is the syntax file of a filetype that has no tree-sitter
+// grammar of its own and highlights with markdown's rules, the way a
+// plugin shows markdown files under a filetype of its own. The %s is
+// for a "treesitter" key.
+const notesSyntax = `filetype: notes
+
+detect:
+    filename: "\\.notes$"
+
+%s
+
+rules:
+    - include: "markdown"
+`
+
+// addSyntaxFile registers data as a user syntax file named name until
+// the test ends.
+func addSyntaxFile(t *testing.T, name, data string) {
+	config.PluginAddRuntimeFileFromMemory(config.RTSyntax, name, data)
+	// config cannot remove one file, so this goes back to the runtime
+	// files the package's init registers.
+	t.Cleanup(func() { config.InitRuntimeFiles(false) })
+}
+
+// TestSyntaxFileNamesTreesitterGrammar checks that a buffer whose
+// filetype has no grammar gets, once the "treesitter" option is on, the
+// groups of the grammar its syntax file names with the "treesitter" key,
+// and that without the key it keeps the regex groups.
+func TestSyntaxFileNamesTreesitterGrammar(t *testing.T) {
+	const text = "# Notes\n\nSome *text* and `code`.\n"
+	for _, test := range []struct {
+		name, key  string
+		treesitter bool
+	}{
+		{"with_key", "treesitter: markdown", true},
+		{"without_key", "", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			addSyntaxFile(t, "notes", fmt.Sprintf(notesSyntax, test.key))
+			b := newRegexHighlightedBuffer(t, text, "syntax_key_"+test.name+".notes")
+			if filetype := b.Settings["filetype"]; filetype != "notes" {
+				t.Fatalf("filetype = %v, want notes", filetype)
+			}
+			markdown, ok := tshighlight.NewBuffer("markdown")
+			if !ok {
+				t.Fatal("no tree-sitter grammar for markdown")
+			}
+			if err := markdown.Reparse(b.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			if reflect.DeepEqual(markdown.LineMatch(0), b.LineArray.Match(0)) {
+				t.Fatalf("tree-sitter and regex groups of %q are both %v, want a line that tells them apart", b.Line(0), b.LineArray.Match(0))
+			}
+			if err := b.SetOptionNative("treesitter", true); err != nil {
+				t.Fatal(err)
+			}
+			for y := 0; y < b.LinesNum(); y++ {
+				want, engine := b.LineArray.Match(y), "regex"
+				if test.treesitter {
+					want, engine = markdown.LineMatch(y), "tree-sitter markdown"
+				}
+				if got := b.Match(y); !reflect.DeepEqual(got, want) {
+					t.Errorf("Match(%d) for %q = %v, want the %s groups %v", y, b.Line(y), got, engine, want)
+				}
+			}
+		})
+	}
+}
+
 // newRegexHighlightedBuffer opens text as path with the regex engine's
 // first highlight run here rather than in UpdateRules' goroutine, so a
 // test can read regex groups without racing it. The buffer is closed

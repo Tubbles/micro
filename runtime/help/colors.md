@@ -333,6 +333,20 @@ detect:
     signature: "namespace|template|public|protected|private"
 ```
 
+### Tree-sitter definition
+
+Optionally, you can name the filetype whose tree-sitter grammar highlights the
+file when the `treesitter` option is on (see `> help options`):
+
+```yaml
+treesitter: markdown
+```
+
+This lets a filetype without a grammar of its own, such as a plugin's filetype
+for Markdown files, use the grammar of the filetype it is based on. Without
+this key, the file's own filetype picks the grammar. The key alone does not
+turn tree-sitter on.
+
 ### Syntax rules
 
 Next you must provide the syntax highlighting rules. There are two types of

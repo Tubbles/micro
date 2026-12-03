@@ -121,7 +121,8 @@ type SharedBuffer struct {
 	// tsHighlighter holds the tree-sitter parse/highlight state, used
 	// instead of Highlighter/SyntaxDef when the "treesitter" setting is
 	// on, tshighlight has a grammar for tsFiletype and no reparse of it
-	// failed. It is created (or recreated, if the filetype changed)
+	// failed. tsFiletype is the treesitterFiletype it was created for.
+	// It is created (or recreated, if treesitterFiletype changed)
 	// lazily by Match, not here:
 	// unlike the regex engine, tree-sitter has no separate eager
 	// initial-highlight call to hook, so Match creating it on first read
@@ -137,8 +138,8 @@ type SharedBuffer struct {
 
 	// tsFailed marks that a reparse of tsFiletype failed. treesitterBuffer
 	// then dropped tsHighlighter, and Match uses the regex engine without
-	// retrying until the filetype changes or the "treesitter" option is
-	// set again. tsFailureReported limits the notice to one per buffer.
+	// retrying until treesitterFiletype changes or the "treesitter" option
+	// is set again. tsFailureReported limits the notice to one per buffer.
 	// regexStale marks that MarkModified skipped the regex engine while
 	// tree-sitter served the buffer; see rehighlightStaleRegex.
 	tsFailed          bool
@@ -252,9 +253,9 @@ func (b *SharedBuffer) markModified(start, end int, edit *tshighlight.Edit) {
 
 // Match returns the syntax highlighting groups for line y. When the
 // "treesitter" setting is on and tshighlight has a grammar for the
-// buffer's filetype, this returns tree-sitter-derived groups; otherwise,
-// or once tree-sitter failed on this buffer, it falls through to
-// LineArray's regex-engine-filled LineMatch, rehighlighting the whole
+// buffer's treesitterFiletype, this returns tree-sitter-derived groups;
+// otherwise, or once tree-sitter failed on this buffer, it falls through
+// to LineArray's regex-engine-filled LineMatch, rehighlighting the whole
 // buffer first if edits skipped the regex engine. Both engines fill the
 // same highlight.LineMatch shape (rune-column breakpoints to a
 // highlight.Group), so colorschemes need no changes either way: see
@@ -400,12 +401,23 @@ var recordTreesitterEdit = (*tshighlight.Buffer).Edit
 // tests can make it fail.
 var reparseTreesitter = (*tshighlight.Buffer).Reparse
 
+// treesitterFiletype returns the filetype whose tree-sitter grammar
+// highlights the buffer: the one its syntax file names with the
+// "treesitter" key, or else the buffer's own filetype.
+func (b *SharedBuffer) treesitterFiletype() string {
+	if b.SyntaxDef != nil && b.SyntaxDef.TreesitterFiletype != "" {
+		return b.SyntaxDef.TreesitterFiletype
+	}
+	filetype, _ := b.Settings["filetype"].(string)
+	return filetype
+}
+
 // treesitterBuffer returns this buffer's tshighlight.Buffer, lazily
-// creating it (or recreating it, if the filetype changed since the last
-// call) and reparsing it if the buffer has changed since the last
-// reparse. Returns nil if no grammar exists for the current filetype or
-// a reparse for it failed, which callers treat as "fall back to the
-// regex engine". A failed reparse drops the tshighlight.Buffer and is
+// creating it (or recreating it, if treesitterFiletype changed since the
+// last call) and reparsing it if the buffer has changed since the last
+// reparse. Returns nil if no grammar exists for treesitterFiletype or a
+// reparse for it failed, which callers treat as "fall back to the regex
+// engine". A failed reparse drops the tshighlight.Buffer and is
 // remembered in tsFailed, so later calls do not retry it.
 //
 // Reparsing here instead of eagerly in MarkModified means an edit to a
@@ -415,7 +427,7 @@ var reparseTreesitter = (*tshighlight.Buffer).Reparse
 // before the next line of it is actually read, rather than once per
 // edit.
 func (b *SharedBuffer) treesitterBuffer() *tshighlight.Buffer {
-	filetype, _ := b.Settings["filetype"].(string)
+	filetype := b.treesitterFiletype()
 	if b.tsFailed && b.tsFiletype == filetype {
 		return nil
 	}

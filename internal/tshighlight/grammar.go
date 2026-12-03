@@ -6,7 +6,9 @@ import (
 
 // filetypeLanguage maps micro's Settings["filetype"] values (as set by
 // runtime/syntax/*.yaml's "filetype:" header) to the gotreesitter grammar
-// name passed to grammars.DetectLanguageByName.
+// name passed to grammars.DetectLanguageByName. A syntax file's
+// "treesitter:" key names one of these filetypes too, for a filetype that
+// borrows another's grammar.
 //
 // Most entries are 1:1, but a few of micro's filetype names predate
 // tree-sitter's naming and differ from it: C++ is "c++" in
