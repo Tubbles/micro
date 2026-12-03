@@ -90,6 +90,75 @@ func TestBufferMatchNoGrammarFallsBackToRegex(t *testing.T) {
 	}
 }
 
+// notesSyntax is the syntax file of a filetype that has no tree-sitter
+// grammar of its own and highlights with markdown's rules, the way a
+// plugin shows markdown files under a filetype of its own. The %s is
+// for a "treesitter" key.
+const notesSyntax = `filetype: notes
+
+detect:
+    filename: "\\.notes$"
+
+%s
+
+rules:
+    - include: "markdown"
+`
+
+// addSyntaxFile registers data as a user syntax file named name until
+// the test ends.
+func addSyntaxFile(t *testing.T, name, data string) {
+	config.PluginAddRuntimeFileFromMemory(config.RTSyntax, name, data)
+	// config cannot remove one file, so this goes back to the runtime
+	// files the package's init registers.
+	t.Cleanup(func() { config.InitRuntimeFiles(false) })
+}
+
+// TestSyntaxFileNamesTreesitterGrammar checks that a buffer whose
+// filetype has no grammar gets, once the "treesitter" option is on, the
+// groups of the grammar its syntax file names with the "treesitter" key,
+// and that without the key it keeps the regex groups.
+func TestSyntaxFileNamesTreesitterGrammar(t *testing.T) {
+	const text = "# Notes\n\nSome *text* and `code`.\n"
+	for _, test := range []struct {
+		name, key  string
+		treesitter bool
+	}{
+		{"with_key", "treesitter: markdown", true},
+		{"without_key", "", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			addSyntaxFile(t, "notes", fmt.Sprintf(notesSyntax, test.key))
+			b := newRegexHighlightedBuffer(t, text, "syntax_key_"+test.name+".notes")
+			if filetype := b.Settings["filetype"]; filetype != "notes" {
+				t.Fatalf("filetype = %v, want notes", filetype)
+			}
+			markdown, ok := tshighlight.NewBuffer("markdown")
+			if !ok {
+				t.Fatal("no tree-sitter grammar for markdown")
+			}
+			if err := markdown.Reparse(b.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			if reflect.DeepEqual(markdown.LineMatch(0), b.LineArray.Match(0)) {
+				t.Fatalf("tree-sitter and regex groups of %q are both %v, want a line that tells them apart", b.Line(0), b.LineArray.Match(0))
+			}
+			if err := b.SetOptionNative("treesitter", true); err != nil {
+				t.Fatal(err)
+			}
+			for y := 0; y < b.LinesNum(); y++ {
+				want, engine := b.LineArray.Match(y), "regex"
+				if test.treesitter {
+					want, engine = markdown.LineMatch(y), "tree-sitter markdown"
+				}
+				if got := b.Match(y); !reflect.DeepEqual(got, want) {
+					t.Errorf("Match(%d) for %q = %v, want the %s groups %v", y, b.Line(y), got, engine, want)
+				}
+			}
+		})
+	}
+}
+
 // newRegexHighlightedBuffer opens text as path with the regex engine's
 // first highlight run here rather than in UpdateRules' goroutine, so a
 // test can read regex groups without racing it. The buffer is closed
@@ -322,6 +391,110 @@ func TestTreesitterServesAfterFiletypeChange(t *testing.T) {
 	b.Match(2)
 	if group := b.Match(2)[0].String(); reparses != 2 || group != "statement" {
 		t.Errorf(`after the filetype change: reparses = %d, "var" group = %q; want 2 and tree-sitter's "statement"`, reparses, group)
+	}
+}
+
+// setTreesitter sets the "treesitter" option of b the way setlocal does.
+func setTreesitter(t *testing.T, b *Buffer, on bool) {
+	t.Helper()
+	if err := b.SetOptionNative("treesitter", on); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// missingGrammarMessage is what the user is told about
+// missing_grammar.ini, since tree-sitter has no grammar for ini.
+const missingGrammarMessage = "missing_grammar.ini: no tree-sitter grammar for filetype ini, using regex highlighting instead"
+
+// TestTreesitterMissingGrammarReportedOnce checks that turning the
+// "treesitter" option on for a filetype without a grammar says so once,
+// when Match runs rather than when the option is set.
+func TestTreesitterMissingGrammarReportedOnce(t *testing.T) {
+	b := newRegexHighlightedBuffer(t, "[section]\nkey = value\n", "missing_grammar.ini")
+	recorder := recordMessages(t)
+	setTreesitter(t, b, true)
+	if len(recorder.messages) != 0 {
+		t.Fatalf("messages before Match = %q, want none", recorder.messages)
+	}
+	want := []string{missingGrammarMessage}
+	b.Match(0)
+	if !reflect.DeepEqual(recorder.messages, want) {
+		t.Fatalf("messages after the first Match = %q, want %q", recorder.messages, want)
+	}
+	b.Match(1)
+	b.Match(0)
+	if !reflect.DeepEqual(recorder.messages, want) {
+		t.Errorf("messages after more Match calls = %q, want still %q", recorder.messages, want)
+	}
+}
+
+// TestTreesitterMissingGrammarReportedAgain checks that turning the
+// "treesitter" option off and on again says so a second time.
+func TestTreesitterMissingGrammarReportedAgain(t *testing.T) {
+	b := newRegexHighlightedBuffer(t, "[section]\n", "missing_grammar.ini")
+	recorder := recordMessages(t)
+	setTreesitter(t, b, true)
+	b.Match(0)
+	setTreesitter(t, b, false)
+	setTreesitter(t, b, true)
+	b.Match(0)
+	if want := []string{missingGrammarMessage, missingGrammarMessage}; !reflect.DeepEqual(recorder.messages, want) {
+		t.Errorf("messages = %q, want %q", recorder.messages, want)
+	}
+}
+
+// TestTreesitterGrammarNotReportedMissing checks that turning the
+// "treesitter" option on says nothing for a filetype with a grammar, or
+// for one whose syntax file names a filetype with a grammar.
+func TestTreesitterGrammarNotReportedMissing(t *testing.T) {
+	t.Run("go", func(t *testing.T) {
+		checkNoMissingGrammarMessage(t, newRegexHighlightedBuffer(t, "package main\n", "has_grammar.go"))
+	})
+	t.Run("syntax_file_key", func(t *testing.T) {
+		addSyntaxFile(t, "notes", fmt.Sprintf(notesSyntax, "treesitter: markdown"))
+		checkNoMissingGrammarMessage(t, newRegexHighlightedBuffer(t, "# Notes\n", "has_grammar.notes"))
+	})
+}
+
+// TestTreesitterMissingGrammarNotReportedWithoutSyntax checks that
+// turning the "treesitter" option on says nothing for a buffer without a
+// syntax of its own, which a global set reaches too, such as a plugin's
+// pane of unknown filetype or the log, and that the report is consumed.
+func TestTreesitterMissingGrammarNotReportedWithoutSyntax(t *testing.T) {
+	for name, open := range map[string]func(t *testing.T) *Buffer{
+		"unknown": func(t *testing.T) *Buffer {
+			return newRegexHighlightedBuffer(t, "hello world\n", "")
+		},
+		"log": func(t *testing.T) *Buffer {
+			b := NewBufferFromString("log line\n", "", BTLog)
+			t.Cleanup(b.Close)
+			// A filetype that is reported for a buffer with syntax
+			// highlighting, so only the buffer type keeps this one quiet.
+			b.Settings["filetype"] = "ini"
+			return b
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := open(t)
+			recorder := recordMessages(t)
+			setTreesitter(t, b, true)
+			b.Match(0)
+			if len(recorder.messages) != 0 || b.tsReportMissingGrammar {
+				t.Errorf("messages = %q, report still pending = %v; want none and false", recorder.messages, b.tsReportMissingGrammar)
+			}
+		})
+	}
+}
+
+// checkNoMissingGrammarMessage checks that turning the "treesitter"
+// option on for b has tree-sitter serve it, without a message.
+func checkNoMissingGrammarMessage(t *testing.T, b *Buffer) {
+	t.Helper()
+	recorder := recordMessages(t)
+	setTreesitter(t, b, true)
+	b.Match(0)
+	if !b.treesitterServes() || len(recorder.messages) != 0 {
+		t.Errorf("tree-sitter serves = %v, messages = %q; want true and none", b.treesitterServes(), recorder.messages)
 	}
 }
 

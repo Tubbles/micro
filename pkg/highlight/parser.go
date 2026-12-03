@@ -51,7 +51,11 @@ func RegisterGroup(name string) Group {
 // Then it has the rules which define how to highlight the file
 type Def struct {
 	*Header
-	rules *rules
+	// TreesitterFiletype is the syntax file's "treesitter" key: the
+	// filetype whose tree-sitter grammar highlights this one, or "" when
+	// the key is absent
+	TreesitterFiletype string
+	rules              *rules
 }
 
 type Header struct {
@@ -277,6 +281,12 @@ func ParseDef(f *File, header *Header) (s *Def, err error) {
 	if s.rules == nil {
 		// allow empty rules
 		s.rules = &rules{}
+	}
+
+	// Read after the rules, so that a malformed value cannot leave them
+	// nil for resolveIncludesInDef, which ignores the error
+	if filetype, ok := src["treesitter"]; ok {
+		s.TreesitterFiletype = filetype.(string)
 	}
 
 	return s, err

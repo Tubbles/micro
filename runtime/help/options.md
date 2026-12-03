@@ -673,10 +673,13 @@ Here are the available options:
 
    Filetypes without a bundled grammar keep using the regex engine regardless
    of this setting, and the regex engine remains the default and fallback in
-   all cases. A buffer also falls back to the regex engine when the
+   all cases. Turning this option on for such a filetype, other than
+   `unknown` or `off`, says so in the infobar. A syntax file can name another
+   filetype whose grammar it uses, with its `treesitter` key (see
+   `> help colors`). A buffer also falls back to the regex engine when the
    tree-sitter parser fails or takes longer than 200 ms, and says so once in
-   the infobar. It tries tree-sitter again when its filetype changes or this
-   option is turned off and on again.
+   the infobar. It tries tree-sitter again when a filetype change gives it
+   another grammar, or when this option is turned off and on again.
 
     default value: `false`
 
