@@ -42,3 +42,9 @@ func languageEntry(filetype string) *grammars.LangEntry {
 	}
 	return grammars.DetectLanguageByName(name)
 }
+
+// HasGrammar reports whether tree-sitter has a grammar for a micro
+// filetype.
+func HasGrammar(filetype string) bool {
+	return languageEntry(filetype) != nil
+}

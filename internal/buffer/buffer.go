@@ -146,6 +146,13 @@ type SharedBuffer struct {
 	tsFailureReported bool
 	regexStale        bool
 
+	// tsReportMissingGrammar marks that the "treesitter" option was
+	// turned on since the last treesitterBuffer call, which then reports
+	// a missing grammar (see reportMissingGrammar). The report waits for
+	// Match because setting an option reaches every open buffer, and only
+	// a buffer that is drawn should speak.
+	tsReportMissingGrammar bool
+
 	ModifiedThisFrame bool
 
 	// Hash of the original buffer -- empty if fastdirty is on
@@ -428,6 +435,7 @@ func (b *SharedBuffer) treesitterFiletype() string {
 // edit.
 func (b *SharedBuffer) treesitterBuffer() *tshighlight.Buffer {
 	filetype := b.treesitterFiletype()
+	b.reportMissingGrammar(filetype)
 	if b.tsFailed && b.tsFiletype == filetype {
 		return nil
 	}
@@ -454,6 +462,31 @@ func (b *SharedBuffer) treesitterBuffer() *tshighlight.Buffer {
 	return b.tsHighlighter
 }
 
+// reportMissingGrammar tells the user that filetype has no tree-sitter
+// grammar, if the "treesitter" option was turned on since the last call
+// and the buffer has a syntax of its own. A buffer without one, such as
+// a plugin's pane of unknown filetype or the log, stays quiet, since a
+// global "set treesitter true" reaches it too.
+func (b *SharedBuffer) reportMissingGrammar(filetype string) {
+	report := b.tsReportMissingGrammar
+	b.tsReportMissingGrammar = false
+	if !report || !b.hasOwnSyntax() || tshighlight.HasGrammar(filetype) || prompt == nil {
+		return
+	}
+	prompt.Message(fmt.Sprintf("%s: no tree-sitter grammar for filetype %s, using regex highlighting instead", b.messageName(), filetype))
+}
+
+// hasOwnSyntax reports whether the buffer has syntax highlighting and a
+// filetype of its own, not "unknown" (no syntax file matched) or "off".
+func (b *SharedBuffer) hasOwnSyntax() bool {
+	filetype, _ := b.Settings["filetype"].(string)
+	switch filetype {
+	case "unknown", "off", "":
+		return false
+	}
+	return b.Type.Syntax
+}
+
 // treesitterFailed drops the tshighlight.Buffer whose reparse failed,
 // since its state is unknown, and tells the user once per buffer.
 func (b *SharedBuffer) treesitterFailed(err error) {
@@ -463,11 +496,15 @@ func (b *SharedBuffer) treesitterFailed(err error) {
 		return
 	}
 	b.tsFailureReported = true
-	name := b.Path
-	if name == "" {
-		name = "No name"
+	prompt.Message(fmt.Sprintf("%s: %v, using regex highlighting instead", b.messageName(), err))
+}
+
+// messageName names the buffer in a tree-sitter message to the user.
+func (b *SharedBuffer) messageName() string {
+	if b.Path == "" {
+		return "No name"
 	}
-	prompt.Message(fmt.Sprintf("%s: %v, using regex highlighting instead", name, err))
+	return b.Path
 }
 
 // DisableReload disables future reloads of this sharedbuffer
